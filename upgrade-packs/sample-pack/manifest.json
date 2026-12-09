@@ -1,0 +1,11 @@
+{
+  "name": "Sample data pack",
+  "version": "2026.12-sample",
+  "description": "Example of every supported entry type. Replace the files with real CMS downloads.",
+  "entries": [
+    { "type": "rules", "kind": "addon_codes", "path": "rules/addon_codes.json" },
+    { "type": "icd10cm_tabular_xml", "path": "data/icd10cm_tabular_sample.xml" },
+    { "type": "ncci_mue_csv", "path": "data/mue_sample.csv" },
+    { "type": "ncci_ptp_csv", "path": "data/ptp_sample.csv" }
+  ]
+}

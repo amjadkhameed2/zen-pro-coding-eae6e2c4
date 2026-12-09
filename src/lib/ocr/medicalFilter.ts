@@ -1,0 +1,194 @@
+// Client-side "token saver": strips headers, footers, legal boilerplate and
+// non-clinical sections before the text is sent to the AI. Pure functions, no
+// dependencies — safe to run in the browser and easy to unit test.
+//
+// Safety net: if the filter can't find recognisable clinical sections (or would
+// remove most of the record) it falls back to the boilerplate-cleaned full text
+// so coding accuracy never silently suffers.
+
+export type FilterResult = {
+  text: string;
+  originalChars: number;
+  filteredChars: number;
+  sections: string[];
+  fellBack: boolean;
+};
+
+/** Page separator used when joining per-page text. */
+export const PAGE_BREAK = "\f";
+
+// ---- 1. Sections to KEEP (from the spec) ----------------------------------
+const KEEP: Array<{ name: string; re: RegExp }> = [
+  {
+    name: "Chief Complaint",
+    re: /^(chief\s+complaint|c\/c|cc|reason\s+for\s+(visit|consult(ation)?|admission|encounter)|presenting\s+(complaint|problem))\b/i,
+  },
+  {
+    name: "HPI",
+    re: /^(history\s+of\s+(the\s+)?present\s+illness|hpi|interval\s+history|subjective|history\s+of\s+present\s+illness)\b/i,
+  },
+  {
+    name: "Assessment/Diagnosis",
+    re: /^(assessment(\s*(and|&|\/)\s*plan)?|a\s*[&/]\s*p|impression|diagnos[ie]s|final\s+diagnos[ie]s|discharge\s+diagnos[ie]s|clinical\s+impression|problem\s+list|dx)\b/i,
+  },
+  {
+    name: "Procedures",
+    re: /^(procedures?(\s+performed)?|operative\s+(report|note)|operation(\s+performed)?|surgical\s+(notes?|procedure)|procedure\s+notes?|pre-?operative\s+diagnosis|post-?operative\s+diagnosis|indications?(\s+for\s+(procedure|surgery))?|description\s+of\s+(the\s+)?procedure|findings|anesthesia|specimens?|complications|estimated\s+blood\s+loss|ebl)\b/i,
+  },
+  {
+    name: "Medications/Orders",
+    re: /^(medications?(\s+(administered|given|list))?|current\s+medications|meds|orders?|infusions?|injections?|mar|drugs?\s+administered|chemotherapy|treatment\s+(given|administered)|home\s+medications)\b/i,
+  },
+  {
+    name: "Labs/Radiology",
+    re: /^(labs?|laboratory(\s+(results|data))?|radiology|imaging|diagnostic\s+(studies|tests|results)|results|studies|x-?ray|ct|mri|ultrasound|pathology|ecg|ekg|echo(cardiogram)?)\b/i,
+  },
+  {
+    name: "Plan",
+    re: /^(plan|disposition|follow[\s-]?up|recommendations?|discharge\s+(plan|instructions)|treatment\s+plan)\b/i,
+  },
+];
+
+// ---- 2. Headings that END a kept section (non-clinical / low-value) --------
+const DROP_HEADING =
+  /^(review\s+of\s+systems|ros|past\s+(medical|surgical|family|social)\s+history|pmh|psh|family\s+history|social\s+history|allergies|immunizations?|physical\s+exam(ination)?|pe|vitals?|vital\s+signs|insurance(\s+information)?|billing(\s+information)?|guarantor|consent|authorization|disclaimer|confidentiality|privacy|notice|terms|signature|electronically\s+signed|attestation|legal|advance\s+directives?|education|patient\s+instructions)\b/i;
+
+// ---- 3. Demographic / encounter lines we must never lose -------------------
+const KEEP_LINE =
+  /\b(patient(\s+name)?|name|dob|date\s+of\s+birth|mrn|account|acct|sex|gender|age|dos|date\s+of\s+(service|visit|procedure|surgery|admission|discharge)|visit\s+date|encounter|document\s*(no|number|#)|doc\s*#|insurance|payer|member\s*id|policy|group\s*(no|number|#)|npi|provider|physician|surgeon|attending|referring|rendering|place\s+of\s+service|pos|facility|specialty|total\s+time|time\s+spent|minutes?|start\s+time|stop\s+time|end\s+time)\b\s*[:#-]/i;
+const TIME_LINE = /\b(\d{1,3})\s*(min(ute)?s?|hours?|hrs?)\b/i;
+
+// ---- 4. Boilerplate to remove ----------------------------------------------
+const BOILERPLATE_PARA =
+  /(confidentiality\s+notice|this\s+(e-?mail|fax|message|communication|document)\s+(is|contains|may\s+contain)|intended\s+(only\s+)?for\s+the\s+(use|recipient)|privileged\s+and\s+confidential|if\s+you\s+(have\s+)?received\s+this\s+(in\s+error|communication|fax)|hipaa|notice\s+of\s+privacy|unauthori[sz]ed\s+(use|disclosure|review)|all\s+rights\s+reserved|terms\s+(and|&)\s+conditions|disclaimer|copyright\s+©?|©\s*\d{4}|do\s+not\s+(copy|distribute)|proprietary\s+and\s+confidential)/i;
+const PAGE_NOISE =
+  /^\s*(page\s+\d+\s*(of|\/)\s*\d+|\d+\s*(of|\/)\s*\d+|-\s*\d+\s*-|fax\s*(no|#)?[:\s].*|printed\s+(on|by)[:\s].*|generated\s+(on|by)[:\s].*|report\s+run\s+(date|on)[:\s].*|\[?unreadable\s+page\]?)\s*$/i;
+
+function normaliseForRepeat(line: string): string {
+  return line.toLowerCase().replace(/\d+/g, "#").replace(/\s+/g, " ").trim();
+}
+
+/** Remove running headers/footers (short lines repeated on many pages) and page-number noise. */
+function stripRunningHeadersFooters(pages: string[]): string[] {
+  if (pages.length < 3)
+    return pages.map((p) =>
+      p
+        .split("\n")
+        .filter((l) => !PAGE_NOISE.test(l))
+        .join("\n"),
+    );
+  const counts = new Map<string, number>();
+  const perPage = pages.map((p) => {
+    const lines = p
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    // headers/footers live in the first/last 4 lines of a page
+    const edge = new Set([...lines.slice(0, 4), ...lines.slice(-4)].map(normaliseForRepeat));
+    edge.forEach((k) => {
+      if (k.length > 0 && k.length < 120) counts.set(k, (counts.get(k) ?? 0) + 1);
+    });
+    return p;
+  });
+  const threshold = Math.max(3, Math.ceil(pages.length * 0.5));
+  const repeated = new Set([...counts.entries()].filter(([, n]) => n >= threshold).map(([k]) => k));
+  return perPage.map((p) =>
+    p
+      .split("\n")
+      .filter((l) => !PAGE_NOISE.test(l) && !repeated.has(normaliseForRepeat(l.trim())))
+      .join("\n"),
+  );
+}
+
+/** Drop whole paragraphs that are legal/privacy boilerplate. */
+function stripBoilerplateParagraphs(text: string): string {
+  return text
+    .split(/\n{2,}/)
+    .filter((para) => !(BOILERPLATE_PARA.test(para) && para.length < 1500))
+    .join("\n\n");
+}
+
+function headingOf(line: string): { kind: "keep" | "drop" | "none"; name?: string; rest: string } {
+  const t = line.trim();
+  if (!t || t.length > 120) return { kind: "none", rest: t };
+  // A heading is short, and either ends with ":" or is ALL CAPS, or has text after "Heading:".
+  const m = t.match(/^([A-Za-z][A-Za-z0-9 &/\-()]{1,60}?)\s*[:\-–]\s*(.*)$/);
+  const head = m?.[1] ?? t;
+  const rest = m?.[2] ?? "";
+  const looksLikeHeading = !!m || (t === t.toUpperCase() && /[A-Z]/.test(t) && t.length <= 60);
+  if (!looksLikeHeading) return { kind: "none", rest: t };
+  for (const k of KEEP) if (k.re.test(head)) return { kind: "keep", name: k.name, rest };
+  if (DROP_HEADING.test(head)) return { kind: "drop", rest };
+  return { kind: "none", rest: t };
+}
+
+export function trimMedicalText(input: string | string[]): FilterResult {
+  const pages = Array.isArray(input) ? input : input.split(PAGE_BREAK);
+  const originalChars = pages.join("\n").length;
+
+  const cleanedPages = stripRunningHeadersFooters(pages);
+  const cleaned = stripBoilerplateParagraphs(cleanedPages.join("\n\n"))
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const lines = cleaned.split("\n");
+  const out: string[] = [];
+  const sections = new Set<string>();
+  let keep = true; // start in the "header" region: demographics/encounter info
+  let headerLines = 0;
+  let sawKeepHeading = false;
+
+  for (const line of lines) {
+    const h = headingOf(line);
+    if (h.kind === "keep") {
+      keep = true;
+      sawKeepHeading = true;
+      if (h.name) sections.add(h.name);
+      out.push(line);
+      continue;
+    }
+    if (h.kind === "drop") {
+      keep = false;
+      // still salvage identity/time lines that sit under dropped headings
+      if (KEEP_LINE.test(line)) out.push(line);
+      continue;
+    }
+    if (keep) {
+      if (!sawKeepHeading) {
+        headerLines++;
+        if (headerLines > 40) continue; // header region is capped
+      }
+      out.push(line);
+    } else if (
+      KEEP_LINE.test(line) ||
+      (TIME_LINE.test(line) && /\b(total|spent|face|counsel|time)\b/i.test(line))
+    ) {
+      out.push(line);
+    }
+  }
+
+  const filtered = out
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  // Safety net: never hand the AI a record we've gutted.
+  const tooSmall = filtered.length < 400 || filtered.length < cleaned.length * 0.2;
+  if (!sawKeepHeading || tooSmall) {
+    return {
+      text: cleaned,
+      originalChars,
+      filteredChars: cleaned.length,
+      sections: [],
+      fellBack: true,
+    };
+  }
+  return {
+    text: filtered,
+    originalChars,
+    filteredChars: filtered.length,
+    sections: [...sections],
+    fellBack: false,
+  };
+}

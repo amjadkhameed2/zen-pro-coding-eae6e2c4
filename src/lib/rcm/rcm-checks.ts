@@ -1,0 +1,99 @@
+// Pure deterministic RCM checks that run on a finished coding report:
+// Excludes1, add-on dependency, E/M level audit (MDM / time), clinical-context conflicts.
+import { findExcludes1Conflicts, type Excludes1Rule, BUILTIN_EXCLUDES1 } from "./icd10-excludes";
+import { checkAddOnCodes, type AddOnRule } from "./addon-codes";
+import { computeEmLevel, auditReportedEm, categoryOfCode, type EmResult, type EmCategory, type Problem, type DataInput, type RiskInput } from "./em-mdm";
+
+export type RcmFinding = {
+  severity: "error" | "warning" | "info";
+  area: "excludes1" | "addon" | "em_level" | "context";
+  line?: number | null;
+  code?: string;
+  message: string;
+  suggestion?: string;
+};
+
+type Rec = Record<string, unknown>;
+const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
+const s = (v: unknown) => (v == null ? "" : String(v).trim());
+
+export type MdmInputs = { em_category?: EmCategory | null; problems?: Problem[]; data?: DataInput; risk?: RiskInput; total_time_minutes?: number | null };
+
+const tokens = (t: string) => new Set(t.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 3));
+
+export function runRcmRules(args: {
+  report: Rec;
+  extracted?: unknown;
+  excludes1?: Excludes1Rule[];
+  addons?: AddOnRule[];
+  medicare?: boolean;
+}): { findings: RcmFinding[]; em: EmResult | null; emAudit: ReturnType<typeof auditReportedEm> | null } {
+  const findings: RcmFinding[] = [];
+  const report = args.report;
+  const dx = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
+  const procs = (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec);
+
+  // 1. Excludes1
+  for (const c of findExcludes1Conflicts(dx.map((d) => s(d["icd10_cm"])).filter(Boolean), args.excludes1 ?? BUILTIN_EXCLUDES1))
+    findings.push({ severity: "error", area: "excludes1", code: `${c.a} / ${c.b}`, message: c.message, suggestion: "Query the provider whether the conditions are unrelated, otherwise report only the supported one." });
+
+  // 2. Add-on dependency
+  const lines = procs
+    .map((p) => ({
+      line: typeof p["line_number"] === "number" ? (p["line_number"] as number) : null,
+      code: s(p["cpt"] || p["hcpcs"]).toUpperCase(),
+      description: s(p["description"]),
+      modifiers: (Array.isArray(p["modifiers"]) ? p["modifiers"] : []).map((m) => s(isRec(m) ? m["code"] : m).toUpperCase()).filter(Boolean),
+    }))
+    .filter((l) => l.code);
+  for (const f of checkAddOnCodes(lines, args.addons ?? []))
+    findings.push({ severity: f.severity, area: "addon", line: f.line ?? null, code: f.code, message: f.message, ...(f.primaries ? { suggestion: `Add one of ${f.primaries.join(", ")} or remove ${f.code}.` } : {}) });
+
+  // 3. E/M level audit from structured MDM inputs
+  let em: EmResult | null = null;
+  let emAudit: ReturnType<typeof auditReportedEm> | null = null;
+  const mdm = isRec(args.extracted) && isRec(args.extracted["mdm_inputs"]) ? (args.extracted["mdm_inputs"] as MdmInputs) : null;
+  const reportedEm = lines.find((l) => categoryOfCode(l.code));
+  if (mdm && reportedEm) {
+    const category = (mdm.em_category as EmCategory | null) ?? categoryOfCode(reportedEm.code);
+    if (category) {
+      em = computeEmLevel({ category, problems: mdm.problems ?? [], data: mdm.data ?? {}, risk: mdm.risk ?? {}, total_time_minutes: mdm.total_time_minutes ?? null, ...(args.medicare ? { medicare: true } : {}) });
+      emAudit = auditReportedEm(reportedEm.code, em);
+      if (emAudit.status === "upcoded")
+        findings.push({ severity: "error", area: "em_level", line: reportedEm.line, code: reportedEm.code, message: emAudit.message, suggestion: `Report ${em.recommended.code} unless documentation is amended.` });
+      else if (emAudit.status === "undercoded")
+        findings.push({ severity: "warning", area: "em_level", line: reportedEm.line, code: reportedEm.code, message: emAudit.message, suggestion: `Consider ${em.recommended.code}.` });
+      else if (emAudit.status === "category_mismatch")
+        findings.push({ severity: "warning", area: "em_level", line: reportedEm.line, code: reportedEm.code, message: emAudit.message });
+      if (em.prolonged && !lines.some((l) => l.code === em!.prolonged!.code))
+        findings.push({ severity: "info", area: "em_level", code: em.prolonged.code, message: `Documented time also supports ${em.prolonged.code} x${em.prolonged.units} (${em.prolonged.note}).` });
+    }
+  } else if (reportedEm && !mdm) {
+    findings.push({ severity: "info", area: "em_level", code: reportedEm.code, message: "E/M level could not be audited deterministically: no structured MDM inputs were extracted." });
+  }
+
+  // 4. Clinical-context conflicts: a coded diagnosis that the deterministic context
+  // layer says must NOT be coded as an active disease in this setting.
+  const assessment = isRec(args.extracted) && Array.isArray(args.extracted["assessment"]) ? (args.extracted["assessment"] as unknown[]).filter(isRec) : [];
+  for (const a of assessment) {
+    const action = s(a["coding_action"]);
+    if (action !== "do_not_code" && action !== "code_symptoms_instead") continue;
+    const pt = tokens(s(a["problem"]));
+    if (pt.size === 0) continue;
+    for (const d of dx) {
+      const dt = tokens(`${s(d["icd10_description"])} ${s(d["evidence_quote"])}`);
+      const overlap = [...pt].filter((w) => dt.has(w)).length / pt.size;
+      if (overlap >= 0.6) {
+        findings.push({
+          severity: "error",
+          area: "context",
+          code: s(d["icd10_cm"]),
+          message: `"${s(a["problem"])}" is tagged ${action.replace(/_/g, " ")} (${s(a["context_rationale"]) || "negated / uncertain / family / resolved context"}) but ${s(d["icd10_cm"])} is coded as an active diagnosis.`,
+          suggestion: action === "code_symptoms_instead" ? "Outpatient: code the documented signs/symptoms instead of the uncertain diagnosis." : "Remove this code or query the provider.",
+        });
+        break;
+      }
+    }
+  }
+  return { findings, em, emAudit };
+}

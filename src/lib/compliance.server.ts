@@ -1,0 +1,460 @@
+// Server-only: zero-AI-cost compliance verification of a coding report.
+//  - Turso (CMS tables): code validity, global days, modifier eligibility,
+//    NCCI PTP bundling, MUE unit limits, HCPCS active/coverage.
+//  - NLM (free): ICD-10-CM validation + official descriptions, HCPCS II,
+//    RxNorm drug validation.
+// Every step is best-effort: missing Turso credentials or an NLM outage never
+// breaks the pipeline; the result just records what could not be checked.
+import { getTurso } from "./turso.server";
+import { verifyIcd10, verifyHcpcs, lookupRxNorm } from "./nlm.server";
+
+type Row = Record<string, unknown>;
+type CmsRow = Record<string, string | number | null>;
+const str = (v: unknown) => (v == null ? "" : String(v).trim());
+
+export type ComplianceFinding = {
+  severity: "error" | "warning" | "info";
+  area: "cpt" | "modifier" | "ncci" | "mue" | "hcpcs" | "icd10" | "rxnorm" | "excludes1" | "addon" | "em_level" | "context";
+  line?: number | null;
+  code?: string;
+  message: string;
+  suggestion?: string;
+};
+
+export type ComplianceResult = {
+  turso_available: boolean;
+  turso_error?: string;
+  nlm_available: boolean;
+  findings: ComplianceFinding[];
+  icd10: Array<{ code: string; valid: boolean | null; official_description: string | null }>;
+  lines: Array<{
+    line: number | null;
+    code: string;
+    units: number;
+    modifiers: string[];
+    cms?: CmsRow | null;
+  }>;
+  drugs: Array<{ name: string; matched: boolean | null; rxcui?: string; rxnorm_name?: string }>;
+  summary: { errors: number; warnings: number };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  rcm?: { em: any; em_audit: any; rules_version: string };
+  checked_at: string;
+};
+
+type Report = {
+  diagnoses?: Array<{ icd10_cm?: string | null; icd10_description?: string | null }>;
+  procedures?: Array<{
+    line_number?: number | null;
+    cpt?: string | null;
+    hcpcs?: string | null;
+    modifiers?: Array<{ code?: string } | string>;
+    units?: { value?: number } | number;
+  }>;
+};
+
+const PRICING_MODS = new Set(["26", "TC", "50", "51", "80", "82", "AS"]);
+const X_MODS = new Set(["59", "XE", "XS", "XP", "XU"]);
+
+function placeholders(n: number) {
+  return Array(n).fill("?").join(",");
+}
+
+export async function runComplianceChecks(opts: {
+  report: Report;
+  dateOfService?: string | null;
+  extracted?: unknown;
+}): Promise<ComplianceResult> {
+  const findings: ComplianceFinding[] = [];
+  const dos =
+    opts.dateOfService && /^\d{4}-\d{2}-\d{2}$/.test(opts.dateOfService)
+      ? opts.dateOfService
+      : null;
+
+  const lines = (opts.report.procedures ?? [])
+    .map((p) => ({
+      line: p.line_number ?? null,
+      code: str(p.cpt || p.hcpcs).toUpperCase(),
+      units: Number(typeof p.units === "number" ? p.units : (p.units?.value ?? 1)) || 1,
+      modifiers: (p.modifiers ?? [])
+        .map((m) => str(typeof m === "string" ? m : m.code).toUpperCase())
+        .filter(Boolean),
+    }))
+    .filter((l) => l.code);
+
+  const result: ComplianceResult = {
+    turso_available: false,
+    nlm_available: true,
+    findings,
+    icd10: [],
+    lines: lines.map((l) => ({ ...l, cms: null })),
+    drugs: [],
+    summary: { errors: 0, warnings: 0 },
+    checked_at: new Date().toISOString(),
+  };
+
+  // ---------------- Turso / CMS tables ----------------
+  const turso = await getTurso().catch(() => null);
+  if (turso && lines.length > 0) {
+    try {
+      const codes = [...new Set(lines.map((l) => l.code))];
+
+      // 1. Physician fee schedule: validity, global days, modifier eligibility
+      const cpt = await turso.execute({
+        sql: `SELECT * FROM cpt_codes WHERE hcpcs IN (${placeholders(codes.length)}) AND (mod = '' OR mod IS NULL)`,
+        args: codes,
+      });
+      const cptByCode = new Map<string, Row>(
+        cpt.rows.map((r) => [str(r["hcpcs"]).toUpperCase(), r as unknown as Row]),
+      );
+      for (const l of lines) {
+        const row = cptByCode.get(l.code);
+        const target = result.lines.find((x) => x.line === l.line && x.code === l.code);
+        if (target) target.cms = (row as unknown as CmsRow) ?? null;
+        if (!row) {
+          // Letter-prefixed codes are validated against hcpcs_codes below.
+          if (/^\d{4}[0-9FTU]$/.test(l.code)) {
+            findings.push({
+              severity: "warning",
+              area: "cpt",
+              line: l.line,
+              code: l.code,
+              message: `${l.code} not found in the CMS fee schedule table.`,
+              suggestion: "Verify the code is valid for this date of service.",
+            });
+          }
+          continue;
+        }
+        const status = str(row["status_code"]).toUpperCase();
+        if (["I", "N", "X"].includes(status)) {
+          findings.push({
+            severity: "error",
+            area: "cpt",
+            line: l.line,
+            code: l.code,
+            message: `${l.code} has Medicare status ${status} (not valid/payable for Medicare).`,
+            suggestion: "Confirm payer policy or use an alternative code.",
+          });
+        }
+        const glob = str(row["glob_days"]);
+        if (["010", "090"].includes(glob)) {
+          findings.push({
+            severity: "info",
+            area: "cpt",
+            line: l.line,
+            code: l.code,
+            message: `${l.code} has a ${glob}-day global surgery period — related E/M visits inside the window are bundled (use 24/25/57 when separately reportable).`,
+          });
+        }
+        // Modifier eligibility
+        for (const m of l.modifiers) {
+          if (!PRICING_MODS.has(m)) continue;
+          const pctc = str(row["pctc_ind"]),
+            bilat = str(row["bilat_surg"]),
+            mult = str(row["mult_proc"]),
+            asst = str(row["asst_surg"]);
+          if ((m === "26" || m === "TC") && pctc !== "1") {
+            findings.push({
+              severity: "error",
+              area: "modifier",
+              line: l.line,
+              code: l.code,
+              message: `Modifier ${m} not eligible: PC/TC indicator is ${pctc || "n/a"} (must be 1).`,
+              suggestion: `Remove modifier ${m}.`,
+            });
+          }
+          if (m === "50" && bilat !== "1") {
+            findings.push({
+              severity: "error",
+              area: "modifier",
+              line: l.line,
+              code: l.code,
+              message: `Modifier 50 not eligible: bilateral indicator is ${bilat || "n/a"} (must be 1).`,
+              suggestion:
+                bilat === "3" ? "Report with RT/LT on separate lines." : "Remove modifier 50.",
+            });
+          }
+          if (m === "51" && !["2", "3"].includes(mult)) {
+            findings.push({
+              severity: "warning",
+              area: "modifier",
+              line: l.line,
+              code: l.code,
+              message: `Modifier 51 unlikely valid: multiple-procedure indicator is ${mult || "n/a"} (expected 2 or 3).`,
+            });
+          }
+          if ((m === "80" || m === "82" || m === "AS") && ["1", "9"].includes(asst)) {
+            findings.push({
+              severity: "error",
+              area: "modifier",
+              line: l.line,
+              code: l.code,
+              message: `Assistant-at-surgery modifier ${m} not payable: indicator ${asst}.`,
+              suggestion: "Remove the assistant modifier.",
+            });
+          }
+        }
+      }
+
+      // 2. NCCI PTP edits for every pair
+      if (codes.length > 1) {
+        const ptp = await turso.execute({
+          sql: `SELECT column_1, column_2, modifier, rationale FROM ncci_ptp_edits
+                WHERE column_1 IN (${placeholders(codes.length)}) AND column_2 IN (${placeholders(codes.length)})`,
+          args: [...codes, ...codes],
+        });
+        for (const r of ptp.rows) {
+          const c1 = str(r["column_1"]).toUpperCase(),
+            c2 = str(r["column_2"]).toUpperCase();
+          const ind = str(r["modifier"]);
+          if (c1 === c2 || ind === "9") continue;
+          const l1 = lines.find((l) => l.code === c1),
+            l2 = lines.find((l) => l.code === c2);
+          if (!l1 || !l2) continue;
+          if (ind === "0") {
+            findings.push({
+              severity: "error",
+              area: "ncci",
+              line: l2.line,
+              code: c2,
+              message: `NCCI: ${c2} is bundled into ${c1} (modifier indicator 0 — cannot be unbundled).`,
+              suggestion: `Remove ${c2} from the claim. ${str(r["rationale"])}`.trim(),
+            });
+          } else if (ind === "1") {
+            const hasX = l2.modifiers.some((m) => X_MODS.has(m));
+            if (!hasX) {
+              findings.push({
+                severity: "warning",
+                area: "ncci",
+                line: l2.line,
+                code: c2,
+                message: `NCCI: ${c2} bundles into ${c1}; modifier indicator 1 allows unbundling only with documentation of a distinct service.`,
+                suggestion:
+                  "Append 59, or the more specific XE (separate encounter), XS (separate structure), XP (separate practitioner) or XU (unusual non-overlapping service) to the column-2 code — only if the record supports it.",
+              });
+            }
+          }
+        }
+      }
+
+      // 3. MUE limits
+      const mue = await turso.execute({
+        sql: `SELECT code, max_units, mai, rationale FROM ncci_mue_limits WHERE code IN (${placeholders(codes.length)})`,
+        args: codes,
+      });
+      for (const r of mue.rows) {
+        const code = str(r["code"]).toUpperCase();
+        const max = Number(r["max_units"]);
+        // sum units for same code across lines (MUE is per day per code)
+        const total = lines.filter((l) => l.code === code).reduce((s, l) => s + l.units, 0);
+        if (Number.isFinite(max) && total > max) {
+          findings.push({
+            severity: str(r["mai"]) === "1" ? "error" : "warning",
+            area: "mue",
+            code,
+            message: `MUE: ${total} units of ${code} billed; daily limit is ${max} (MAI ${str(r["mai"]) || "?"}).`,
+            suggestion:
+              str(r["mai"]) === "3"
+                ? "Limit is clinical-benchmark based; documentation can support a higher count."
+                : "Reduce units to the MUE or split per documented rules.",
+          });
+        }
+      }
+
+      // 4. HCPCS II status & coverage
+      const hcpcsCodes = codes.filter((c) => /^[A-V]\d{4}$/.test(c));
+      if (hcpcsCodes.length > 0) {
+        const h = await turso.execute({
+          sql: `SELECT * FROM hcpcs_codes WHERE code IN (${placeholders(hcpcsCodes.length)})`,
+          args: hcpcsCodes,
+        });
+        const byCode = new Map<string, Row>(
+          h.rows.map((r) => [str(r["code"]).toUpperCase(), r as unknown as Row]),
+        );
+        for (const c of hcpcsCodes) {
+          const r = byCode.get(c);
+          if (!r) {
+            findings.push({
+              severity: "warning",
+              area: "hcpcs",
+              code: c,
+              message: `${c} not found in the HCPCS table.`,
+            });
+            continue;
+          }
+          const term = str(r["termination_date"]),
+            eff = str(r["effective_date"]);
+          if (term && (!dos || term < dos)) {
+            findings.push({
+              severity: "error",
+              area: "hcpcs",
+              code: c,
+              message: `${c} was terminated ${term}${dos ? ` (before DOS ${dos})` : ""}.`,
+              suggestion: "Replace with the current code.",
+            });
+          }
+          if (eff && dos && eff > dos) {
+            findings.push({
+              severity: "error",
+              area: "hcpcs",
+              code: c,
+              message: `${c} is not effective until ${eff} (DOS ${dos}).`,
+            });
+          }
+          const cov = str(r["coverage_code"]).toUpperCase();
+          if (cov === "D")
+            findings.push({
+              severity: "warning",
+              area: "hcpcs",
+              code: c,
+              message: `${c} coverage code D: special coverage instructions / not covered by Medicare.`,
+            });
+          if (cov === "I")
+            findings.push({
+              severity: "warning",
+              area: "hcpcs",
+              code: c,
+              message: `${c} coverage code I: not valid for Medicare, use another code.`,
+            });
+        }
+      }
+      result.turso_available = true;
+    } catch (e) {
+      result.turso_error = e instanceof Error ? e.message : String(e);
+      findings.push({
+        severity: "info",
+        area: "cpt",
+        message: `CMS (Turso) check skipped: ${result.turso_error}`,
+      });
+    }
+  } else if (!turso) {
+    result.turso_error = "Turso not configured";
+  }
+
+  // ---------------- NLM (free) ----------------
+  try {
+    const dx = [
+      ...new Set(
+        (opts.report.diagnoses ?? []).map((d) => str(d.icd10_cm).toUpperCase()).filter(Boolean),
+      ),
+    ].slice(0, 25);
+    const checked = await Promise.allSettled(dx.map((c) => verifyIcd10(c)));
+    checked.forEach((r, i) => {
+      const code = dx[i];
+      if (!code) return;
+      if (r.status === "fulfilled") {
+        result.icd10.push({
+          code,
+          valid: !!r.value,
+          official_description: r.value?.description ?? null,
+        });
+        if (!r.value)
+          findings.push({
+            severity: "error",
+            area: "icd10",
+            code,
+            message: `${code} is not a valid ICD-10-CM code in the NLM table.`,
+            suggestion: "Pick a valid, fully specified code (check required 5th–7th characters).",
+          });
+      } else {
+        result.icd10.push({ code, valid: null, official_description: null });
+      }
+    });
+    // If Turso couldn't validate letter-coded HCPCS, fall back to NLM
+    if (!result.turso_available) {
+      const hc = [...new Set(lines.map((l) => l.code).filter((c) => /^[A-V]\d{4}$/.test(c)))].slice(
+        0,
+        15,
+      );
+      const hr = await Promise.allSettled(hc.map((c) => verifyHcpcs(c)));
+      hr.forEach((r, i) => {
+        const code = hc[i];
+        if (code && r.status === "fulfilled" && !r.value)
+          findings.push({
+            severity: "error",
+            area: "hcpcs",
+            code,
+            message: `${code} not found in the NLM HCPCS Level II table.`,
+          });
+      });
+    }
+    // Drugs (RxNorm)
+    const names = extractDrugNames(opts.extracted).slice(0, 8);
+    const rx = await Promise.allSettled(names.map((n) => lookupRxNorm(n)));
+    rx.forEach((r, i) => {
+      const name = names[i];
+      if (!name) return;
+      if (r.status === "fulfilled") {
+        const top = r.value[0];
+        result.drugs.push({
+          name,
+          matched: !!top,
+          ...(top ? { rxcui: top.rxcui, rxnorm_name: top.name } : {}),
+        });
+        if (!top)
+          findings.push({
+            severity: "info",
+            area: "rxnorm",
+            code: name,
+            message: `Medication "${name}" not recognized in RxNorm — check spelling.`,
+          });
+      } else {
+        result.drugs.push({ name, matched: null });
+      }
+    });
+  } catch {
+    result.nlm_available = false;
+  }
+
+  // ---------------- Deterministic RCM rules (Excludes1, add-on, E/M, clinical context) ----------------
+  try {
+    const { runRcmRules } = await import("./rcm/rcm-checks");
+    const { getRules } = await import("./rcm/rules-store.server");
+    const rules = await getRules();
+    const rcm = runRcmRules({ report: opts.report as never, extracted: opts.extracted, excludes1: rules.excludes1, addons: rules.addons });
+    findings.push(...rcm.findings);
+    result.rcm = { em: rcm.em, em_audit: rcm.emAudit, rules_version: rules.version };
+  } catch {
+    /* rule engine is additive: never break the pipeline */
+  }
+
+  result.summary.errors = findings.filter((f) => f.severity === "error").length;
+  result.summary.warnings = findings.filter((f) => f.severity === "warning").length;
+  return result;
+}
+
+function extractDrugNames(extracted: unknown): string[] {
+  const ex = extracted as {
+    history?: { medications?: unknown };
+    plan?: { medications_administered?: unknown };
+    medications?: unknown;
+  } | null;
+  const lists = [ex?.plan?.medications_administered, ex?.history?.medications, ex?.medications];
+  const names: string[] = [];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const m of list) {
+      const raw = typeof m === "string" ? m : str((m as Row)?.["name"]);
+      const n = raw.replace(/\d+(\.\d+)?\s*(mg|mcg|g|ml|units?)\b.*$/i, "").trim();
+      if (n.length > 2) names.push(n);
+    }
+  }
+  return [...new Set(names)];
+}
+
+/** Compact text block for the AI compliance agent (ground-truth data, few tokens). */
+export function formatFindingsForPrompt(r: ComplianceResult): string {
+  if (r.findings.length === 0 && r.turso_available)
+    return "Deterministic CMS/NLM checks: no issues found.";
+  const head = `Deterministic checks (CMS tables ${r.turso_available ? "ON" : "OFF"}, NLM ${r.nlm_available ? "ON" : "OFF"}) — treat as authoritative:`;
+  return [
+    head,
+    ...r.findings
+      .filter((f) => f.severity !== "info")
+      .map(
+        (f) =>
+          `- [${f.severity.toUpperCase()}][${f.area}]${f.line ? ` line ${f.line}` : ""} ${f.message}${f.suggestion ? ` Fix: ${f.suggestion}` : ""}`,
+      ),
+  ]
+    .join("\n")
+    .slice(0, 6000);
+}

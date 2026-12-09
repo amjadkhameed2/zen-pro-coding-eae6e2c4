@@ -1,0 +1,38 @@
+# RCM Hybrid upgrade - setup
+
+1. **Database**: run `db-upgrades/0004_rcm_hybrid_upgrade.sql` (idempotent; also copied to `supabase/migrations/`). It adds the PHI vault, learning memory, claim outcomes, payer policy cache, SNOMED cache, upgrade packs, rule packs, Excludes1 table, prompt overrides and the private `upgrade-packs` storage bucket (admin-only).
+2. **Secrets** (env or Lovable secrets):
+   - `PHI_VAULT_KEY` - **required** for re-identification across requests (>= 16 random chars; AES-256-GCM). Without it the vault is not stored; de-identification still happens before every AI call.
+   - `XAI_API_KEY` (xAI Grok, optional), `AI_PROVIDER` = `gemini` (default) or `xai`, `XAI_MODEL` (default `grok-4`). Grok can also be added in Admin → API keys. If the preferred provider has no usable key, the other is used automatically.
+   - Optional env fallbacks: `UMLS_API_KEY`, `OPENFDA_API_KEY` (or add them in Admin → API keys).
+3. **Admin → Integrations**: add Gemini/Jina keys as before, optional UMLS (free, NLM UTS account) and openFDA keys, press **Test all** for NPPES / CMS Coverage / openFDA / UMLS.
+4. **Load rule data**: Admin → **Upgrade packs**. Upload `upgrade-packs/sample-pack.zip` to try it, then build real packs (see `upgrade-packs/README.md`): CMS ICD-10-CM Tabular XML (Excludes1), NCCI MUE/PTP CSVs, CMS add-on code edits.
+
+## What changed (guide item → implementation)
+| Guide item | Where |
+|---|---|
+| 18-class Safe Harbor tokenization + per-patient date shift | `src/lib/rcm/deidentify.ts`, applied in `pipeline.server.ts` before extraction, coding, validation, recode, chat and ERA AI calls; results restored locally |
+| Encrypted token vault | `phi-vault.server.ts` |
+| Negation / experiencer / temporality + outpatient-vs-inpatient uncertain-dx rule | `src/lib/clinical-context.ts` |
+| CARC/RARC classification, only coding denials = negative example, CO-45/PR never learned | `carc-rarc.ts`, `era.functions.ts` |
+| Composite memory key + effective_year/valid_until expiry | `memory-key.ts`, `memory.server.ts`, SQL |
+| Paid-history poisoning guard ("paid" only by admin/auditor) | `era.functions.ts` `recordManualOutcome` |
+| AMA MDM E/M calculator (+ time, prolonged services) | `em-mdm.ts`, `rcm-checks.ts` |
+| ICD-10 Excludes1 | `icd10-excludes.ts` (+CMS XML parser) |
+| Add-on code dependency | `addon-codes.ts` |
+| Version-aware payer policy cache table | SQL `payer_policy_cache` + `free-apis.server.ts` (`mcdFinalLcds`, `mcdCoveredIcd10`) |
+| Field-aware OCR thresholds, 2-pass agreement, checkbox + table handling, coder review | `ocr-confidence.ts`, `clientOcr.ts`, `OcrReviewList.tsx` |
+| Evidence line numbers, RVU estimate, clean-claim score breakdown, physician queries | `clean-claim-score.ts`, `physician-query.ts`, `RcmSummaryPanel.tsx` |
+| Admin zip upload | `upgrade-packs.server.ts`, `upgrade.functions.ts`, Admin UI |
+| Free APIs | `free-apis.server.ts`: NPPES, CMS Coverage (MCD), UMLS/SNOMED crosswalk, openFDA NDC (+ existing NLM ICD-10/HCPCS/RxNorm) |
+
+## Honest limits (read before production)
+- **Date shifting is not strict HIPAA Safe Harbor** (Safe Harbor requires removing date elements except year). It is a deliberate trade-off for global-period math; document it in your compliance file.
+- **De-identification runs on the server before the AI call**, not in the browser: the raw record reaches your own Supabase/server, never the AI provider. A browser-only (zero-knowledge) design would need the OCR + de-id port moved to the client; `deidentify.ts` is pure TypeScript and can be reused there.
+- Narrative NER is rule/cue-based (employer, facility, location phrases, names). It accepts `extraScrubbers` so an ONNX NER model can be plugged in; none is bundled.
+- **Free Gemini tier has no BAA / zero-data-retention guarantee.** Use a paid/enterprise tier with a BAA before real PHI. The residual-identifier gate blocks obvious leaks but cannot prove absence of PHI.
+- Second OCR pass is a binarised Tesseract run (agreement check), not a different engine; there is no pixel-level checkbox detector (text/glyph checkboxes are normalised).
+- CMS Coverage / UMLS endpoint shapes were written from the public docs and could not be exercised live from the build sandbox: use **Admin → Test all**.
+- RVU dollars use the Medicare fee-schedule RVUs in your Turso table x a default CF (33.4009); payer contract rates differ.
+- Upgrade packs hot-apply **data** only. Code upgrades (full-project zip) are archived and need a redeploy.
+- The built-in Excludes1 seed is small; load the CMS Tabular XML pack for the full list.

@@ -28,3 +28,6 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Application architecture
+- Keep ZenPro Coding on TanStack Start and enforce authentication, role, approval, owner, and practice-sharing boundaries in Lovable Cloud policies; first-admin setup must be one-time, database-enforced, scoped to a confirmed account, and unavailable after an admin exists, so medical records remain protected beyond the interface.

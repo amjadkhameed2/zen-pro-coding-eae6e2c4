@@ -1,0 +1,10 @@
+# ZenPro Coding
+
+> AI medical coding engine that turns uploaded medical records into evidence-backed ICD-10, ICD-11, CPT, and HCPCS codes with modifiers, units, DX pointers, and validation.
+
+ZenPro Coding is a HIPAA-aware workflow for medical coders. An autonomous coding agent reviews charts and returns a complete coding report with an audit trail; a chat assistant lets coders refine and recode with instant sync back to the coding tab.
+
+## Pages
+
+- [Home](/): Product overview and entry point.
+- [Sign in](/auth): Sign in or create a ZenPro Coding workspace account.
