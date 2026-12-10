@@ -125,7 +125,7 @@ export function estimateRvu(args: {
   // multiple-procedure reduction: highest RVU full, others 50% when modifier 51 present or mult_proc indicator 2
   const ranked = [...rows].sort((a, b) => (b.rvu ?? 0) - (a.rvu ?? 0));
   const items: RvuEstimate[] = rows.map(({ l, rvu }) => {
-    if (rvu == null) return { code: l.code, line: l.line, rvu: null, allowed: null, note: "No RVU data for this code" };
+    if (rvu == null) return { code: l.code, line: l.line, rvu: null, allowed: null, note: "No usable RVU data (needs total RVU, or work + PE + MP RVU columns in cpt_codes)" };
     let factor = 1;
     const notes: string[] = [];
     if (l.modifiers.includes("50")) { factor *= 1.5; notes.push("bilateral 150%"); }
