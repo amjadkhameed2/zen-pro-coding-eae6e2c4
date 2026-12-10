@@ -197,11 +197,18 @@ export async function runComplianceChecks(opts: {
 
       // 2. NCCI PTP edits for every pair
       if (codes.length > 1) {
-        const ptp = await turso.execute({
-          sql: `SELECT column_1, column_2, modifier, rationale FROM ncci_ptp_edits
-                WHERE column_1 IN (${placeholders(codes.length)}) AND column_2 IN (${placeholders(codes.length)})`,
-          args: [...codes, ...codes],
-        });
+        // Only ACTIVE edits: CMS marks live edits with Deletion Date "*" (or blank). Tables loaded without
+        // a deletion_date column (active rows only) fall back to the plain query.
+        const ptpSql = `SELECT column_1, column_2, modifier, rationale FROM ncci_ptp_edits
+                WHERE column_1 IN (${placeholders(codes.length)}) AND column_2 IN (${placeholders(codes.length)})`;
+        const ptpArgs = [...codes, ...codes];
+        const todayIso = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+        const ptp = await turso
+          .execute({
+            sql: `${ptpSql} AND (deletion_date IS NULL OR TRIM(deletion_date) IN ('', '*') OR REPLACE(TRIM(deletion_date), '-', '') > ?)`,
+            args: [...ptpArgs, todayIso],
+          })
+          .catch(() => turso.execute({ sql: ptpSql, args: ptpArgs }));
         for (const r of ptp.rows) {
           const c1 = str(r["column_1"]).toUpperCase(),
             c2 = str(r["column_2"]).toUpperCase();
