@@ -55,5 +55,9 @@ export function checkDxGuards(dx: Dx[]): DxGuardFinding[] {
     if (/^E1[013]\.64/.test(c) && /\b(recent|past|prior|history of|resolved)\b/i.test(t))
       out.push({ severity: "warning", code: c, message: "Hypoglycemia described as a past episode. Code it only if it was addressed or managed at this encounter.", suggestion: "Physician query: was the hypoglycemia evaluated or treated at this visit?" });
   }
+  // Diabetes documented as hyperglycemic / uncontrolled with hyperglycemia but no ".65" code
+  const dm = codes.find((c) => /^E1[013]\./.test(c));
+  if (dm && /hyperglyc/i.test(allText) && !has(/^E1[013]\.65$/))
+    out.push({ severity: "warning", code: dm, message: "Diabetes is documented with hyperglycemia (e.g. 'uncontrolled with hyperglycemia') but no diabetes-with-hyperglycemia code is reported.", suggestion: `Add ${dm.slice(0, 3)}.65 (diabetes mellitus with hyperglycemia).` });
   return out;
 }
