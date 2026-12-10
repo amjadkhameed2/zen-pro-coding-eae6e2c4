@@ -54,6 +54,8 @@ type Report = {
 
 const PRICING_MODS = new Set(["26", "TC", "50", "51", "80", "82", "AS"]);
 const X_MODS = new Set(["59", "XE", "XS", "XP", "XU"]);
+// NCCI-associated modifiers that legitimately satisfy a modifier-indicator-1 edit (E/M + procedure uses 25/24/57 etc.).
+const NCCI_ASSOC_MODS = new Set(["24", "25", "27", "57", "58", "78", "79", "91", "59", "XE", "XS", "XP", "XU", "LT", "RT", "LC", "LD", "LM", "RC", "RI", "FA", "TA", "E1", "E2", "E3", "E4", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9"]);
 
 function placeholders(n: number) {
   return Array(n).fill("?").join(",");
@@ -227,7 +229,8 @@ export async function runComplianceChecks(opts: {
               suggestion: `Remove ${c2} from the claim. ${str(r["rationale"])}`.trim(),
             });
           } else if (ind === "1") {
-            const hasX = l2.modifiers.some((m) => X_MODS.has(m));
+            const hasX = l2.modifiers.some((m) => NCCI_ASSOC_MODS.has(m));
+            const isEm = /^99[2-4]\d\d$/.test(l2.code);
             if (!hasX) {
               findings.push({
                 severity: "warning",
@@ -235,8 +238,9 @@ export async function runComplianceChecks(opts: {
                 line: l2.line,
                 code: c2,
                 message: `NCCI: ${c2} bundles into ${c1}; modifier indicator 1 allows unbundling only with documentation of a distinct service.`,
-                suggestion:
-                  "Append 59, or the more specific XE (separate encounter), XS (separate structure), XP (separate practitioner) or XU (unusual non-overlapping service) to the column-2 code — only if the record supports it.",
+                suggestion: isEm
+                  ? "Append modifier 25 to the E/M — only if the E/M is significant and separately identifiable from the procedure."
+                  : "Append 59, or the more specific XE (separate encounter), XS (separate structure), XP (separate practitioner) or XU (unusual non-overlapping service) to the column-2 code — only if the record supports it.",
               });
             }
           }
