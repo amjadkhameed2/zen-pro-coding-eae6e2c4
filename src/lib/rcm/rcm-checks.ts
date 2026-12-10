@@ -1,12 +1,13 @@
 // Pure deterministic RCM checks that run on a finished coding report:
 // Excludes1, add-on dependency, E/M level audit (MDM / time), clinical-context conflicts.
 import { findExcludes1Conflicts, type Excludes1Rule, BUILTIN_EXCLUDES1 } from "./icd10-excludes";
+import { checkDxGuards } from "./dx-guards";
 import { checkAddOnCodes, type AddOnRule } from "./addon-codes";
 import { computeEmLevel, auditReportedEm, categoryOfCode, type EmResult, type EmCategory, type Problem, type DataInput, type RiskInput } from "./em-mdm";
 
 export type RcmFinding = {
   severity: "error" | "warning" | "info";
-  area: "excludes1" | "addon" | "em_level" | "context";
+  area: "excludes1" | "addon" | "em_level" | "context" | "dx_guard";
   line?: number | null;
   code?: string;
   message: string;
@@ -37,6 +38,10 @@ export function runRcmRules(args: {
   for (const c of findExcludes1Conflicts(dx.map((d) => s(d["icd10_cm"])).filter(Boolean), args.excludes1 ?? BUILTIN_EXCLUDES1))
     findings.push({ severity: "error", area: "excludes1", code: `${c.a} / ${c.b}`, message: c.message, suggestion: "Query the provider whether the conditions are unrelated, otherwise report only the supported one." });
 
+  // 1b. Known high-frequency ICD-10 mistakes, re-checked deterministically (the model varies run to run)
+  for (const g of checkDxGuards(dx.map((d) => ({ code: s(d["icd10_cm"]), text: `${s(d["evidence_quote"])} ${s(d["reasoning"])}` })).filter((d) => d.code)))
+    findings.push({ severity: g.severity, area: "dx_guard", code: g.code, message: g.message, suggestion: g.suggestion });
+
   // 2. Add-on dependency
   const lines = procs
     .map((p) => ({
@@ -54,10 +59,18 @@ export function runRcmRules(args: {
   let emAudit: ReturnType<typeof auditReportedEm> | null = null;
   const mdm = isRec(args.extracted) && isRec(args.extracted["mdm_inputs"]) ? (args.extracted["mdm_inputs"] as MdmInputs) : null;
   const reportedEm = lines.find((l) => categoryOfCode(l.code));
+  // Fallback when the model did not fill separately_reported_minutes: read "including 8 minutes for cryotherapy" from the cited time statement.
+  const carveFromText = (() => {
+    for (const p of procs) {
+      const m = /\bincluding\s+(\d{1,3})\s*min(?:ute)?s?\s+(?:for|of|spent|on)\b/i.exec(`${s(p["evidence_quote"])} ${s(p["reasoning"])}`);
+      if (m) return Number(m[1]);
+    }
+    return null;
+  })();
   if (mdm && reportedEm) {
     const category = (mdm.em_category as EmCategory | null) ?? categoryOfCode(reportedEm.code);
     if (category) {
-      em = computeEmLevel({ category, problems: mdm.problems ?? [], data: mdm.data ?? {}, risk: mdm.risk ?? {}, total_time_minutes: mdm.total_time_minutes ?? null, separately_reported_minutes: mdm.separately_reported_minutes ?? null, ...(args.medicare ? { medicare: true } : {}) });
+      em = computeEmLevel({ category, problems: mdm.problems ?? [], data: mdm.data ?? {}, risk: mdm.risk ?? {}, total_time_minutes: mdm.total_time_minutes ?? null, separately_reported_minutes: mdm.separately_reported_minutes ?? carveFromText, ...(args.medicare ? { medicare: true } : {}) });
       emAudit = auditReportedEm(reportedEm.code, em);
       if (emAudit.status === "upcoded")
         findings.push({ severity: "error", area: "em_level", line: reportedEm.line, code: reportedEm.code, message: emAudit.message, suggestion: `Report ${em.recommended.code} unless documentation is amended.` });
