@@ -17,7 +17,7 @@ type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
 const s = (v: unknown) => (v == null ? "" : String(v).trim());
 
-export type MdmInputs = { em_category?: EmCategory | null; problems?: Problem[]; data?: DataInput; risk?: RiskInput; total_time_minutes?: number | null };
+export type MdmInputs = { em_category?: EmCategory | null; problems?: Problem[]; data?: DataInput; risk?: RiskInput; total_time_minutes?: number | null; separately_reported_minutes?: number | null };
 
 const tokens = (t: string) => new Set(t.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 3));
 
@@ -57,7 +57,7 @@ export function runRcmRules(args: {
   if (mdm && reportedEm) {
     const category = (mdm.em_category as EmCategory | null) ?? categoryOfCode(reportedEm.code);
     if (category) {
-      em = computeEmLevel({ category, problems: mdm.problems ?? [], data: mdm.data ?? {}, risk: mdm.risk ?? {}, total_time_minutes: mdm.total_time_minutes ?? null, ...(args.medicare ? { medicare: true } : {}) });
+      em = computeEmLevel({ category, problems: mdm.problems ?? [], data: mdm.data ?? {}, risk: mdm.risk ?? {}, total_time_minutes: mdm.total_time_minutes ?? null, separately_reported_minutes: mdm.separately_reported_minutes ?? null, ...(args.medicare ? { medicare: true } : {}) });
       emAudit = auditReportedEm(reportedEm.code, em);
       if (emAudit.status === "upcoded")
         findings.push({ severity: "error", area: "em_level", line: reportedEm.line, code: reportedEm.code, message: emAudit.message, suggestion: `Report ${em.recommended.code} unless documentation is amended.` });
