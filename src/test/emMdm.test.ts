@@ -73,4 +73,13 @@ describe("E/M MDM calculator", () => {
     expect(auditReportedEm("99213", r).status).toBe("match");
     expect(auditReportedEm("99203", r).status).toBe("category_mismatch");
   });
+
+  it("time spent on a separately billed procedure is not counted toward E/M time (42 total - 8 = 34 -> 99214, not 99215)", () => {
+    const base = { category: "office_established" as const, problems: [{ type: "chronic_exacerbation" as const, label: "DM" }], data: { unique_tests_reviewed: 3, independent_historian: true }, risk: { prescription_drug_management: true } };
+    const withCarve = computeEmLevel({ ...base, total_time_minutes: 42, separately_reported_minutes: 8 });
+    expect(withCarve.time?.minutes).toBe(34);
+    expect(withCarve.recommended.code).toBe("99214");
+    expect(auditReportedEm("99215", withCarve).status).toBe("upcoded");
+    expect(computeEmLevel({ ...base, total_time_minutes: 42 }).recommended.code).toBe("99215");
+  });
 });
