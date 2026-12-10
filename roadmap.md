@@ -12,4 +12,4 @@
 - [ ] Review the uploaded medical coding blueprint and upgrade the existing app without recreating it.
 - [x] Hybrid RCM upgrade: de-identification + vault, context tagging, CARC/RARC learning loop, composite memory, MDM calculator, Excludes1, add-on checks, OCR confidence review, clean-claim score, admin upgrade-pack upload, free CMS/NLM/FDA API integrations (see UPGRADE.md).
 - [ ] Apply `db-upgrades/0004_rcm_hybrid_upgrade.sql`, set `PHI_VAULT_KEY`, upload real rule packs.
-- [ ] Apply the five requested SQL migration files in the exact user-specified order; stop at the first failure.
+- [ ] Apply the five requested SQL migration files in the exact user-specified order; blocked by an existing `app_role` type in file 1.
