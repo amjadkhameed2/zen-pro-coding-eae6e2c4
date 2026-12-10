@@ -28,7 +28,7 @@ export type ScoreBreakdown = {
 const clamp = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
 
 export function computeScores(i: ScoreInput): ScoreBreakdown {
-  const codingAreas = new Set(["ncci", "mue", "cpt", "modifier", "hcpcs", "icd10", "excludes1", "addon", "em_level", "context", "validity"]);
+  const codingAreas = new Set(["ncci", "mue", "cpt", "modifier", "hcpcs", "icd10", "excludes1", "addon", "em_level", "context", "dx_guard", "validity"]);
   const coding = i.findings.filter((f) => !f.area || codingAreas.has(f.area));
   const errs = coding.filter((f) => f.severity === "error").length;
   const warns = coding.filter((f) => f.severity === "warning").length;
