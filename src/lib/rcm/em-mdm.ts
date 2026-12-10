@@ -227,6 +227,8 @@ export type MdmInput = {
   data: DataInput;
   risk: RiskInput;
   total_time_minutes?: number | null;
+  /** Minutes inside the documented total that belong to separately reported services (procedures, ECG read, etc.). CPT: that time cannot count toward E/M time. */
+  separately_reported_minutes?: number | null;
   medicare?: boolean;
 };
 
@@ -253,7 +255,9 @@ export function computeEmLevel(input: MdmInput): EmResult {
   const level = sorted[1]!; // median == "2 of 3 elements meet or exceed"
   const mdmCode = CODES[input.category][level];
 
-  const minutes = input.total_time_minutes ?? null;
+  const rawMinutes = input.total_time_minutes ?? null;
+  const carve = Math.max(0, input.separately_reported_minutes ?? 0);
+  const minutes = rawMinutes !== null && rawMinutes > 0 ? Math.max(0, rawMinutes - carve) : rawMinutes;
   const byTime = minutes && minutes > 0 ? levelByTime(input.category, minutes) : null;
   const time = byTime && minutes ? { minutes, code: byTime.code, level: byTime.level } : null;
 
@@ -274,6 +278,7 @@ export function computeEmLevel(input: MdmInput): EmResult {
     `Risk -> ${r.level} (${r.why})`,
     `MDM = ${level} (2 of 3 elements) -> ${mdmCode}`,
   ];
+  if (carve > 0 && rawMinutes) rationale.push(`Documented total ${rawMinutes} min minus ${carve} min for separately reported services = ${minutes} min countable E/M time`);
   if (time) rationale.push(`Total time ${time.minutes} min supports ${time.code}`);
   rationale.push(`Selected ${recommended.code} by ${recommended.basis}`);
   if (prolonged) rationale.push(`Add ${prolonged.code} x${prolonged.units} (${prolonged.note})`);
