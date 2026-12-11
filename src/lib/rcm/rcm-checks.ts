@@ -22,6 +22,28 @@ export type MdmInputs = { em_category?: EmCategory | null; problems?: Problem[];
 
 const tokens = (t: string) => new Set(t.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 3));
 
+/** Minutes inside the documented total time that belong to separately billed services ("42 minutes, including 8 minutes for cryotherapy"). */
+export function carveMinutesFromProcedures(procs: Rec[]): number | null {
+  for (const p of procs) {
+    const m = /\bincluding\s+(\d{1,3})\s*min(?:ute)?s?\s+(?:for|of|spent|on)\b/i.exec(`${s(p["evidence_quote"])} ${s(p["reasoning"])}`);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+
+/** Deterministic E/M level for a finished report (null when there is no E/M line or no MDM inputs). */
+export function computeReportEm(report: Rec, extracted: unknown, medicare?: boolean): { em: EmResult; audit: ReturnType<typeof auditReportedEm>; reportedCode: string; lineIndex: number } | null {
+  const procs = (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec);
+  const mdm = isRec(extracted) && isRec(extracted["mdm_inputs"]) ? (extracted["mdm_inputs"] as MdmInputs) : null;
+  const lineIndex = procs.findIndex((p) => categoryOfCode(s(p["cpt"] || p["hcpcs"]).toUpperCase()));
+  if (!mdm || lineIndex < 0) return null;
+  const reportedCode = s(procs[lineIndex]!["cpt"] || procs[lineIndex]!["hcpcs"]).toUpperCase();
+  const category = (mdm.em_category as EmCategory | null) ?? categoryOfCode(reportedCode);
+  if (!category) return null;
+  const em = computeEmLevel({ category, problems: mdm.problems ?? [], data: mdm.data ?? {}, risk: mdm.risk ?? {}, total_time_minutes: mdm.total_time_minutes ?? null, separately_reported_minutes: mdm.separately_reported_minutes ?? carveMinutesFromProcedures(procs), ...(medicare ? { medicare: true } : {}) });
+  return { em, audit: auditReportedEm(reportedCode, em), reportedCode, lineIndex };
+}
+
 export function runRcmRules(args: {
   report: Rec;
   extracted?: unknown;
@@ -39,7 +61,8 @@ export function runRcmRules(args: {
     findings.push({ severity: "error", area: "excludes1", code: `${c.a} / ${c.b}`, message: c.message, suggestion: "Query the provider whether the conditions are unrelated, otherwise report only the supported one." });
 
   // 1b. Known high-frequency ICD-10 mistakes, re-checked deterministically (the model varies run to run)
-  for (const g of checkDxGuards(dx.map((d) => ({ code: s(d["icd10_cm"]), text: `${s(d["evidence_quote"])} ${s(d["reasoning"])}` })).filter((d) => d.code)))
+  const inpatient = procs.some((p) => /^(21|51|61)$/.test(s(p["place_of_service"]).replace(/\D/g, "")));
+  for (const g of checkDxGuards(dx.map((d) => ({ code: s(d["icd10_cm"]), quote: s(d["evidence_quote"]), text: `${s(d["evidence_quote"])} ${s(d["reasoning"])}` })).filter((d) => d.code), { inpatient }))
     findings.push({ severity: g.severity, area: "dx_guard", code: g.code, message: g.message, suggestion: g.suggestion });
 
   // 2. Add-on dependency
@@ -59,14 +82,7 @@ export function runRcmRules(args: {
   let emAudit: ReturnType<typeof auditReportedEm> | null = null;
   const mdm = isRec(args.extracted) && isRec(args.extracted["mdm_inputs"]) ? (args.extracted["mdm_inputs"] as MdmInputs) : null;
   const reportedEm = lines.find((l) => categoryOfCode(l.code));
-  // Fallback when the model did not fill separately_reported_minutes: read "including 8 minutes for cryotherapy" from the cited time statement.
-  const carveFromText = (() => {
-    for (const p of procs) {
-      const m = /\bincluding\s+(\d{1,3})\s*min(?:ute)?s?\s+(?:for|of|spent|on)\b/i.exec(`${s(p["evidence_quote"])} ${s(p["reasoning"])}`);
-      if (m) return Number(m[1]);
-    }
-    return null;
-  })();
+  const carveFromText = carveMinutesFromProcedures(procs);
   if (mdm && reportedEm) {
     const category = (mdm.em_category as EmCategory | null) ?? categoryOfCode(reportedEm.code);
     if (category) {

@@ -14,7 +14,7 @@ const str = (v: unknown) => (v == null ? "" : String(v).trim());
 
 export type ComplianceFinding = {
   severity: "error" | "warning" | "info";
-  area: "cpt" | "modifier" | "ncci" | "mue" | "hcpcs" | "icd10" | "rxnorm" | "excludes1" | "addon" | "em_level" | "context" | "dx_guard";
+  area: "cpt" | "modifier" | "ncci" | "mue" | "hcpcs" | "icd10" | "rxnorm" | "excludes1" | "addon" | "em_level" | "context" | "dx_guard" | "pointer" | "g2211" | "clia" | "ecg" | "global" | "missed_charge";
   line?: number | null;
   code?: string;
   message: string;
@@ -195,6 +195,14 @@ export async function runComplianceChecks(opts: {
             });
           }
         }
+      }
+
+      // 1b. E/M billed with a procedure that has a 000/010/090-day global period (needs modifier 25/57)
+      {
+        const { checkEmWithProcedure } = await import("./rcm/claim-review");
+        const glob = new Map<string, string>();
+        for (const [code, row] of cptByCode) glob.set(code, str(row["glob_days"]));
+        findings.push(...checkEmWithProcedure(lines, glob));
       }
 
       // 2. NCCI PTP edits for every pair

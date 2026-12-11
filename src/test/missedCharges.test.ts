@@ -19,11 +19,6 @@ describe("missed-charge scan", () => {
   it("nothing flagged when billed correctly", () => {
     expect(scanMissedCharges(note, [{ code: "93000", modifiers: [] }, { code: "83036", modifiers: ["QW"] }])).toEqual([]);
   });
-  it("flags 83036 billed without QW", () => {
-    const f = scanMissedCharges(note, [{ code: "93000", modifiers: [] }, { code: "83036", modifiers: [] }]);
-    expect(f).toHaveLength(1);
-    expect(f[0]?.suggestion).toContain("QW");
-  });
   it("ECG only ordered or historical is not flagged", () => {
     expect(scanMissedCharges("ECG ordered for next week.\nPrior ECG normal in 2024.", [])).toEqual([]);
   });

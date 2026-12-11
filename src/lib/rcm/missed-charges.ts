@@ -1,41 +1,91 @@
 // Deterministic "missed charge" scan. Reads the (true, restored) record text and flags services that the
-// note says were PERFORMED in the office but are missing from the claim. Findings only, never silent edits.
+// note says were PERFORMED in the office today but are missing from the claim.
+// Findings only: it never adds a charge by itself (the coder confirms against the chart).
+// Services that were only ordered / scheduled / sent out / referred / declined are never flagged.
 
 export type MissedChargeFinding = { severity: "warning"; code: string; message: string; suggestion: string };
-type Billed = { code: string; modifiers: string[] };
+export type Billed = { code: string; modifiers: string[] };
 
-const NOT_PERFORMED = /\b(order(ed)?|will (be )?(obtain|perform|order|do|repeat)|schedul|to be (done|performed)|referr|outside|send out|sent out|if needed|consider|deferred|pending|next (week|visit))\b/i;
-const PERFORMED = /\b(obtained|performed|resulted|done|tracing|interpreted|in[- ]office|in office|today|analy[sz]er|clia)\b/i;
+const NOT_PERFORMED = /\b(order(ed)?|will (be )?(obtain|perform|order|do|repeat|give|administer)|schedul\w*|to be (done|performed|given)|referr\w*|outside|send out|sent out|if needed|consider\w*|deferred|pending|next (week|visit|month)|declined|refused|recommend\w*|due (for|on)|offered|not (performed|done|given|administered|discussed)|plan(ned)? (to|for)|follow[- ]up with)\b/i;
+const PERFORMED = /\b(obtained|performed|resulted|done|tracing|interpreted|in[- ]office|in office|today|analy[sz]er|clia|administered|given|injected|completed|scored|results?)\b/i;
+const HISTORY_OR_HOME = /\b(home|self[- ]monitor\w*|patient (reports?|reported|states?)|log\b|readings?|last (year|month)|prior|previous|history of)\b/i;
+
+const find = (lines: string[], ...tests: Array<RegExp | ((l: string) => boolean)>) =>
+  lines.find((l) => tests.every((t) => (typeof t === "function" ? t(l) : t.test(l))));
 
 export function scanMissedCharges(text: string, billed: Billed[]): MissedChargeFinding[] {
   const out: MissedChargeFinding[] = [];
   const codes = new Set(billed.map((b) => b.code.toUpperCase()));
   const has = (...c: string[]) => c.some((x) => codes.has(x));
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const performed = (l: string) => PERFORMED.test(l) && !NOT_PERFORMED.test(l);
+  const push = (code: string, what: string, line: string, suggestion: string) =>
+    out.push({ severity: "warning", code, message: `Possible missed charge: ${what} ("${line.slice(0, 110)}") but no matching code is on the claim.`, suggestion });
 
   // 12-lead ECG performed and/or interpreted in the office
-  const ecg = lines.find((l) => /\b(electrocardiogram|ecg|ekg)\b/i.test(l) && PERFORMED.test(l) && !NOT_PERFORMED.test(l) && !/\b(prior|previous|old|last|repeat)\s+(ecg|ekg|electrocardiogram)\b|\bhistory of (an? )?(ecg|ekg|electrocardiogram)\b|\b(ecg|ekg) in (19|20)\d\d\b/i.test(l));
+  const ecg = find(lines, /\b(electrocardiogram|ecg|ekg)\b/i, performed, (l) => !/\b(prior|previous|old|last|repeat)\s+(ecg|ekg|electrocardiogram)\b|\bhistory of (an? )?(ecg|ekg|electrocardiogram)\b|\b(ecg|ekg) in (19|20)\d\d\b/i.test(l));
   if (ecg && !has("93000", "93005", "93010")) {
     const interp = /interpret|read by|report/i.test(ecg);
     const tracing = /tracing|obtained|performed/i.test(ecg);
     const code = interp && tracing ? "93000" : interp ? "93010" : "93005";
-    out.push({ severity: "warning", code, message: `Possible missed charge: an ECG appears to have been done in the office ("${ecg.slice(0, 110)}") but no ECG code (93000/93005/93010) is on the claim.`, suggestion: `Add ${code}${code === "93000" ? " (tracing + interpretation and report)" : ""} if a written interpretation and report exist in the chart.` });
+    push(code, "an ECG appears to have been done in the office", ecg, `Add ${code}${code === "93000" ? " (tracing + interpretation and report)" : ""} if a written interpretation and report exist in the chart.`);
   }
 
-  // Point-of-care HbA1c
-  const a1c = lines.find((l) => /\b(point[- ]of[- ]care|poc|in[- ]office|clia[- ]waived)\b/i.test(l) && /\b(hemoglobin a1c|hba1c|a1c)\b/i.test(l) && PERFORMED.test(l) && !NOT_PERFORMED.test(l.replace(/\bordered\b(?=[^.]*3 months)/i, "")));
-  if (a1c) {
-    const bill = billed.find((b) => b.code.toUpperCase() === "83036");
-    if (!bill && !has("83037"))
-      out.push({ severity: "warning", code: "83036", message: `Possible missed charge: a point-of-care HbA1c was resulted in the office ("${a1c.slice(0, 110)}") but 83036 is not on the claim.`, suggestion: "Add 83036" + (/clia[- ]waived|waived/i.test(a1c) ? "-QW (CLIA-waived test)." : ".") });
-    else if (bill && /clia[- ]waived|waived/i.test(a1c) && !bill.modifiers.map((m) => m.toUpperCase()).includes("QW"))
-      out.push({ severity: "warning", code: "83036", message: "83036 is billed for a CLIA-waived point-of-care test without modifier QW.", suggestion: "Append modifier QW." });
+  // Point-of-care HbA1c (QW modifier is checked separately by the CLIA rule)
+  const a1c = find(lines, /\b(point[- ]of[- ]care|poc|in[- ]office|clia[- ]waived)\b/i, /\b(hemoglobin a1c|hba1c|a1c)\b/i, performed);
+  if (a1c && !has("83036", "83037")) push("83036", "a point-of-care HbA1c was resulted in the office", a1c, "Add 83036" + (/clia[- ]waived|waived/i.test(a1c) ? "-QW (CLIA-waived test)." : "."));
+
+  // Point-of-care glucose
+  const glu = find(lines, /\b(point[- ]of[- ]care|poc|fingerstick|finger[- ]stick|in[- ]office|clinic)\b[^\n]*\bglucose\b|\bglucose\b[^\n]*\b(point[- ]of[- ]care|poc|in[- ]office)\b/i, performed, (l) => !HISTORY_OR_HOME.test(l));
+  if (glu && !has("82947", "82948", "82962")) push("82947", "a point-of-care glucose was done in the office", glu, "Add 82947 (or 82962 for a glucose-monitoring device), with QW when done under a certificate of waiver.");
+
+  // Urinalysis dipstick
+  const ua = find(lines, /\b(urinalysis|urine dip(stick)?|dipstick|\bUA\b)\b/i, performed, (l) => !/\b(culture|microalbumin|albumin\/creatinine)\b/i.test(l));
+  if (ua && !has("81000", "81001", "81002", "81003")) push("81000-81003", "an in-office urinalysis appears to have been performed", ua, "Add 81002 (non-automated, no microscopy) or 81003 (automated, no microscopy); 81000/81001 when microscopy was done. Check the method used.");
+
+  // Urine pregnancy test
+  const preg = find(lines, /\b(urine )?(pregnancy|hcg)\b[^\n]*\b(point[- ]of[- ]care|poc|in[- ]office|dipstick|cassette|rapid)\b/i, performed);
+  if (preg && !has("81025", "84703")) push("81025", "an in-office urine pregnancy test was done", preg, "Add 81025 (urine pregnancy test, visual color comparison).");
+
+  // Rapid strep / flu
+  const strep = find(lines, /\b(rapid strep|strep (a )?(antigen|screen|test)|group a strep)\b/i, performed);
+  if (strep && !has("87880", "87070", "87081")) push("87880", "a rapid strep test was done", strep, "Add 87880 (+QW).");
+  const flu = find(lines, /\b(influenza|flu|covid|sars)\b[^\n]*\b(rapid|antigen|swab|test)\b/i, performed, (l) => !/\b(vaccine|vaccination|shot|immuni[sz])\w*/i.test(l));
+  if (flu && !has("87804", "87811", "87502", "87631", "87635", "87426")) push("87804", "a rapid influenza/COVID antigen test appears to have been done", flu, "Add 87804 (influenza, per analyte), 87811 (SARS-CoV-2) or the matching code, with QW if CLIA-waived.");
+
+  // Injection administration
+  const inj = find(lines, /\b(injection|injected|inject)\b|\b(administered|given)\b[^\n]*\b(IM|SQ|SC|intramuscular|subcutaneous|subcut)\b/i, /\b(IM|SQ|SC|intramuscular|subcutaneous|subcut|intramuscularly)\b/i, performed, (l) => !/\b(vaccine|vaccination|immuni[sz]\w*|shot for (flu|tetanus))\b|\bprescri\w+/i.test(l));
+  if (inj && !has("96372", "96374", "96365", "96401", "20550", "20551", "20552", "20553", "20600", "20604", "20610", "20611")) push("96372", "an injection was given in the office", inj, "Add 96372 (therapeutic IM/SC injection) plus the drug HCPCS J-code with correct units (and NDC if the payer requires it).");
+
+  // Vaccine administration
+  const vac = find(lines, /\b(vaccine|vaccination|immuni[sz]ation|flu shot|tdap|pneumococcal|shingrix|hepatitis [ab] vaccine|covid[- ]19 vaccine)\b/i, /\b(administered|given|received|injected)\b/i, performed);
+  if (vac && !has("90460", "90461", "90471", "90472", "90473", "90474", "G0008", "G0009", "G0010")) push("90471", "a vaccine was administered", vac, "Add the administration code (90471/90472, or 90460/90461 with counseling for age 18 and under; Medicare: G0008 flu, G0009 pneumococcal, G0010 hepatitis B) plus the vaccine product code.");
+
+  // Spirometry
+  const spiro = find(lines, /\bspirometry\b/i, performed, /\b(performed|obtained|done today|FEV1|FVC|results?)\b/i);
+  if (spiro && !has("94010", "94060", "94375", "94620")) push("94010", "spirometry appears to have been performed", spiro, "Add 94010 (or 94060 if pre/post bronchodilator) when a tracing and interpretation exist.");
+
+  // Standardized screening instruments
+  const scr = find(lines, /\b(phq-?9|phq-?2|gad-?7|audit-?c|edinburgh|depression screening)\b/i, /\b(administered|completed|scored|score)\b/i, (l) => !NOT_PERFORMED.test(l));
+  if (scr && !has("96127", "96160", "96161", "G0444", "G0442", "G0443", "99497")) push("96127", "a standardized screening instrument was administered and scored", scr, "Add 96127 per instrument (96160/96161 for patient/caregiver-focused), or G0444 for the Medicare annual depression screening.");
+
+  // Tobacco-cessation counselling with documented minutes
+  const tob = find(lines, /\b(tobacco|smoking|nicotine) cessation\b[^\n]*\b(counsel\w*|discuss\w*)\b|\bcounsel\w*\b[^\n]*\b(tobacco|smoking|nicotine) cessation\b/i, /\b(\d{1,2})\s*(minutes|min)\b/i, (l) => !NOT_PERFORMED.test(l));
+  if (tob && !has("99406", "99407", "G0436", "G0437")) {
+    const mins = Number(/(\d{1,2})\s*(?:minutes|min)\b/i.exec(tob)?.[1] ?? 0);
+    if (mins >= 3) push(mins > 10 ? "99407" : "99406", `tobacco-cessation counselling of ${mins} minutes is documented`, tob, `Add ${mins > 10 ? "99407 (>10 min)" : "99406 (3-10 min)"}; the minutes must be separate from the E/M time.`);
+  }
+
+  // Advance care planning with documented minutes
+  const acp = find(lines, /\badvance care planning\b|\badvance directive\b[^\n]*\bdiscuss\w*/i, /\b(\d{1,3})\s*(minutes|min)\b/i, (l) => !NOT_PERFORMED.test(l));
+  if (acp && !has("99497", "99498")) {
+    const mins = Number(/(\d{1,3})\s*(?:minutes|min)\b/i.exec(acp)?.[1] ?? 0);
+    if (mins >= 16) push("99497", `advance care planning of ${mins} minutes is documented`, acp, "Add 99497 (first 30 min, needs at least 16 min) and 99498 for each additional 30 min; minutes are separate from E/M time.");
   }
 
   // Venipuncture done in the office
-  const vp = lines.find((l) => /\bvenipuncture\b|\bblood (was )?drawn\b/i.test(l) && /\b(performed|today|in[- ]office|in office)\b/i.test(l) && !NOT_PERFORMED.test(l) && !/\bnot (performed|done)\b/i.test(l));
-  if (vp && !has("36415", "36416"))
-    out.push({ severity: "warning", code: "36415", message: `Possible missed charge: venipuncture documented ("${vp.slice(0, 110)}") but 36415 is not on the claim.`, suggestion: "Add 36415 if the draw was done by the practice (not billed by an outside lab)." });
+  const vp = find(lines, /\bvenipuncture\b|\bblood (was )?drawn\b/i, /\b(performed|today|in[- ]office|in office)\b/i, (l) => !NOT_PERFORMED.test(l) && !/\bnot (performed|done)\b/i.test(l));
+  if (vp && !has("36415", "36416")) push("36415", "venipuncture was documented", vp, "Add 36415 if the draw was done by the practice (not billed by an outside lab).");
 
   return out;
 }
