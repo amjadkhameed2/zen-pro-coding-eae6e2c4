@@ -1,0 +1,325 @@
+// Pure, deterministic claim-level review that runs AFTER the AI report exists.
+// It never invents a service, diagnosis or modifier: everything is a finding/query for the coder, except
+//  (1) an E/M level that is HIGHER than the documentation supports is corrected downwards (compliance-safe), and
+//  (2) the AI's own validation block is cleaned of statements about codes that are no longer on the claim.
+import { scanMissedCharges, type Billed } from "./missed-charges";
+import { computeReportEm } from "./rcm-checks";
+import type { PhysicianQuery } from "./physician-query";
+
+type Rec = Record<string, unknown>;
+const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
+const s = (v: unknown) => (v == null ? "" : String(v).trim());
+
+export type ReviewArea = "pointer" | "g2211" | "clia" | "ecg" | "global" | "missed_charge";
+export type ReviewFinding = { severity: "error" | "warning" | "info"; area: ReviewArea; code?: string; message: string; suggestion?: string };
+export type ReviewVerdict = "READY_TO_BILL" | "FIX_FIRST";
+export type ClaimReview = { verdict: ReviewVerdict; reasons: string[]; findings: ReviewFinding[]; queries: PhysicianQuery[] };
+
+export type ClaimLine = { index: number; code: string; modifiers: string[]; units: number; pointers: unknown; pos: string };
+
+const OFFICE_EM = /^992(0[2-5]|1[1-5])$/;
+export const isOfficeEm = (c: string) => OFFICE_EM.test(c);
+export const isAnyEm = (c: string) => /^99(2\d\d|[34]\d\d)$/.test(c);
+const FACILITY_POS = new Set(["19", "21", "22", "23", "24", "31", "34", "51", "61"]);
+
+export function claimLines(report: Rec): ClaimLine[] {
+  const procs = (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec);
+  return procs
+    .map((p, index) => ({
+      index,
+      code: s(p["cpt"] || p["hcpcs"]).toUpperCase(),
+      modifiers: (Array.isArray(p["modifiers"]) ? p["modifiers"] : []).map((m) => s(isRec(m) ? m["code"] : m).toUpperCase()).filter(Boolean),
+      units: Number(isRec(p["units"]) ? (p["units"] as Rec)["value"] : p["units"]) || 1,
+      pointers: p["dx_pointers"],
+      pos: s(p["place_of_service"]).replace(/\D/g, ""),
+    }))
+    .filter((l) => l.code);
+}
+
+// ------------------------------------------------------------------ diagnosis pointers
+/** CMS-1500 pointers are 1-based indexes into the FINAL ordered diagnosis list, max 4 per line. */
+export function checkPointers(report: Rec): ReviewFinding[] {
+  const out: ReviewFinding[] = [];
+  const dx = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
+  const n = dx.length;
+  const lines = claimLines(report);
+  const primary = Number(report["primary_diagnosis_index"] ?? 0) || 0;
+  let zeroBased = 0;
+  for (const l of lines) {
+    const raw = l.pointers;
+    if (!Array.isArray(raw) || raw.length === 0) {
+      out.push({ severity: "warning", area: "pointer", code: l.code, message: `Line ${l.index + 1} (${l.code}) has no diagnosis pointer.`, suggestion: "Link every line to 1-4 diagnoses that justify it." });
+      continue;
+    }
+    const nums = raw.map((x) => Number(x));
+    if (nums.some((x) => !Number.isInteger(x))) { out.push({ severity: "error", area: "pointer", code: l.code, message: `Line ${l.index + 1} (${l.code}) has a non-numeric diagnosis pointer.`, suggestion: "Use 1-based integers that index the final diagnosis list." }); continue; }
+    if (nums.includes(0)) zeroBased++;
+    if (nums.length > 4) out.push({ severity: "error", area: "pointer", code: l.code, message: `Line ${l.index + 1} (${l.code}) has ${nums.length} diagnosis pointers; the claim form allows 4.`, suggestion: "Keep the 4 most relevant diagnoses." });
+    const bad = nums.filter((x) => x < 1 || x > n);
+    if (bad.length) out.push({ severity: "error", area: "pointer", code: l.code, message: `Line ${l.index + 1} (${l.code}) points to diagnosis ${bad.join(", ")} but the report lists ${n} diagnoses (pointers are 1-based).`, suggestion: "Re-link the line to existing diagnoses." });
+    if (new Set(nums).size !== nums.length) out.push({ severity: "warning", area: "pointer", code: l.code, message: `Line ${l.index + 1} (${l.code}) repeats a diagnosis pointer.` });
+  }
+  if (zeroBased > 0) out.push({ severity: "error", area: "pointer", message: `${zeroBased} line(s) use pointer 0, which looks like 0-based indexing. Claim-form pointers start at 1.`, suggestion: "Shift the pointers by +1 against the final diagnosis list." });
+  const first = lines.find((l) => Array.isArray(l.pointers) && l.pointers.length);
+  if (first && n > 0 && Array.isArray(first.pointers) && Number(first.pointers[0]) !== primary + 1 && (isAnyEm(first.code) || first.index === 0))
+    out.push({ severity: "info", area: "pointer", code: first.code, message: `The first pointer of line ${first.index + 1} is diagnosis ${first.pointers[0]}, but the primary diagnosis is #${primary + 1}.`, suggestion: "Put the primary diagnosis first on the main service line." });
+  return out;
+}
+
+// ------------------------------------------------------------------ G2211 / Medicare visit complexity add-on
+const PREVENTIVE_OTHER = /^(G0438|G0439|G0402|G0008|G0009|G0010|9047[1-4]|9046[01]|9039\d|9065\d|9066\d|9067\d|9068\d|9069\d|99381|99382|99383|99384|99385|99386|99387|99391|99392|99393|99394|99395|99396|99397)$/;
+
+export function isTraditionalMedicare(payer: string | null | undefined, recordText: string): boolean {
+  const p = payer ?? "";
+  if (/advantage|part c|replacement|\bMA\b|\bHMO\b|managed/i.test(p)) return false;
+  if (/medicare/i.test(p)) return true;
+  if (p) return false;
+  return /medicare part b/i.test(recordText) && !/advantage|part c/i.test(recordText);
+}
+
+export function checkG2211(report: Rec, payer: string | null | undefined, recordText: string, extracted: unknown): ReviewFinding[] {
+  const out: ReviewFinding[] = [];
+  const lines = claimLines(report);
+  const g = lines.find((l) => l.code === "G2211");
+  const em = lines.find((l) => isOfficeEm(l.code));
+  const mdm = isRec(extracted) && isRec(extracted["mdm_inputs"]) ? (extracted["mdm_inputs"] as Rec) : null;
+  const chronic = Array.isArray(mdm?.["problems"]) && (mdm!["problems"] as unknown[]).some((p) => isRec(p) && /chronic/.test(s(p["type"])));
+  const preventiveOther = lines.some((l) => PREVENTIVE_OTHER.test(l.code));
+  if (g && !em) out.push({ severity: "error", area: "g2211", code: "G2211", message: "G2211 is an add-on to an office/outpatient E/M (99202-99215) and no such E/M is on the claim.", suggestion: "Remove G2211 or add the E/M it belongs to." });
+  if (g && em && em.modifiers.includes("25") && !preventiveOther)
+    out.push({ severity: "warning", area: "g2211", code: "G2211", message: "G2211 is on an E/M that carries modifier 25. Medicare pays G2211 with modifier 25 only when the other service is a preventive service, annual wellness visit or vaccine administration.", suggestion: "Remove G2211 here, or confirm the current-year CMS exception applies (rule checked against CMS policy as of the CY2025 final rule; verify for the current year)." });
+  if (!g && em && isTraditionalMedicare(payer, recordText)) {
+    if (em.modifiers.includes("25") && !preventiveOther) out.push({ severity: "info", area: "g2211", code: "G2211", message: "G2211 was not suggested because the E/M carries modifier 25 with a non-preventive procedure." });
+    else if (chronic) out.push({ severity: "info", area: "g2211", code: "G2211", message: "Medicare office E/M with a chronic condition managed: G2211 (visit complexity add-on) may be reportable when the practice is the continuing focal point of care.", suggestion: "Add G2211 only if the documentation supports an ongoing longitudinal relationship." });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ CLIA-waived tests / QW
+/** Common CLIA-waived tests that Medicare requires modifier QW on. Not exhaustive: extend through an Upgrade Pack as CMS updates its list. */
+export const QW_REQUIRED = new Set(["83036", "82947", "85018", "87880", "87804", "86308"]);
+
+export function checkClia(report: Rec, recordText: string): ReviewFinding[] {
+  const out: ReviewFinding[] = [];
+  const waivedMention = /clia[- ]waived|certificate of waiver|point[- ]of[- ]care|\bPOC\b|in[- ]office (test|analy)/i.test(recordText);
+  for (const l of claimLines(report)) {
+    if (!QW_REQUIRED.has(l.code)) continue;
+    const hasQw = l.modifiers.includes("QW");
+    if (!hasQw && waivedMention) out.push({ severity: "warning", area: "clia", code: l.code, message: `${l.code} is a CLIA-waived test and the note describes point-of-care / waived testing, but modifier QW is missing.`, suggestion: "Append QW if the practice holds a CLIA certificate of waiver (Medicare and many payers deny without it)." });
+    if (hasQw && !waivedMention) out.push({ severity: "info", area: "clia", code: l.code, message: `${l.code} carries QW but the note does not mention waived/point-of-care testing.`, suggestion: "Confirm the test was run in-house under a certificate of waiver." });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ ECG component billing
+export function checkEcg(report: Rec, recordText: string): ReviewFinding[] {
+  const out: ReviewFinding[] = [];
+  for (const l of claimLines(report)) {
+    if (l.code === "93000" && FACILITY_POS.has(l.pos))
+      out.push({ severity: "warning", area: "ecg", code: l.code, message: `93000 (global ECG) is billed with a facility place of service (${l.pos}).`, suggestion: "In a facility the practice normally bills only the professional component 93010, unless it owns and furnishes the equipment. Verify who furnished the tracing." });
+    if (l.code === "93010" && l.pos === "11" && /tracing (was )?(obtained|performed|done)[^.\n]*(office|clinic)|(office|in-office) (ecg|ekg)/i.test(recordText))
+      out.push({ severity: "info", area: "ecg", code: l.code, message: "93010 (interpretation only) is billed in the office while the note says the tracing was obtained in the office.", suggestion: "If the practice also performed the tracing, 93000 (global) is the correct code." });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ E/M + procedure with a global period (needs CMS table values)
+export function checkEmWithProcedure(lines: Array<{ code: string; modifiers: string[]; line?: number | null }>, globByCode: Map<string, string>): ReviewFinding[] {
+  const out: ReviewFinding[] = [];
+  const procs = lines.filter((l) => !isAnyEm(l.code) && ["000", "010", "090"].includes(globByCode.get(l.code) ?? ""));
+  if (procs.length === 0) return out;
+  const major = procs.find((l) => globByCode.get(l.code) === "090");
+  for (const e of lines.filter((l) => isAnyEm(l.code))) {
+    const m = e.modifiers;
+    if (major && !m.some((x) => ["25", "57", "24"].includes(x)))
+      out.push({ severity: "warning", area: "global", code: e.code, message: `${e.code} is billed with ${major.code} (90-day global) without modifier 57 (decision for surgery) or 25.`, suggestion: "Use 57 when the visit decided on the major procedure, 25 for a separate problem, 24 for an unrelated post-op visit." });
+    else if (!major && !m.some((x) => ["25", "57", "24"].includes(x)))
+      out.push({ severity: "warning", area: "global", code: e.code, message: `${e.code} is billed with ${procs[0]!.code} (${globByCode.get(procs[0]!.code)}-day global) without modifier 25. Payers bundle the E/M into the procedure without it.`, suggestion: "Append 25 only when the E/M is significant and separately identifiable from the pre-service work of the procedure." });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ documentation quality + medication drift
+type Q = PhysicianQuery;
+const DIABETES = /^E(08|09|10|11|13)\./;
+const NEG_HYPO = /\b(no|denies|without|negative for|no history of|no episodes? of|prevent\w*|recogni\w*|educat\w*|counsel\w*|reviewed|discussed)\b[^.\n]{0,40}hypoglyc/i;
+
+function drugTokens(name: string): string[] {
+  return name.toLowerCase().replace(/[^a-z ]/g, " ").split(/\s+/).filter((t) => t.length >= 3 && !["insulin", "tablet", "capsule", "the", "and", "oral"].includes(t));
+}
+
+export function scanDocQuality(recordText: string, dxCodes: string[]): Q[] {
+  const out: Q[] = [];
+  const lines = recordText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const seen = new Set<string>();
+  const add = (q: Q) => { if (!seen.has(q.topic)) { seen.add(q.topic); out.push(q); } };
+
+  // 1. Hypoglycemia documented in a diabetic patient but no diabetes-with-hypoglycemia code
+  if (dxCodes.some((c) => DIABETES.test(c)) && !dxCodes.some((c) => /^E1[0-3]\.64|^E16\./.test(c))) {
+    const l = lines.find((x) => /hypoglyc/i.test(x) && !NEG_HYPO.test(x));
+    if (l) add({ topic: "Hypoglycemia documented, not coded", question: `The note documents hypoglycemia ("${l.slice(0, 120)}"). Was this episode evaluated or managed at this encounter (it changed the treatment plan), or is it historical only?`, options: ["Addressed at this visit (document type/cause and whether coma was present)", "Historical only, not addressed today", "Other (please specify)", "Unable to determine"], evidence: l });
+  }
+
+  // 2. Incomplete / garbled statements and undecided orders
+  for (const l of lines) {
+    if (/(\.{3}|…)/.test(l) && !/\b(etc|e\.g)\.{3}/i.test(l) && l.length < 400)
+      add({ topic: `Unclear statement: ${l.replace(/\s+/g, " ").slice(0, 50)}`, question: `This line looks incomplete or contradictory: "${l.slice(0, 160)}". Please clarify what was ordered, prescribed or decided.`, options: [], evidence: l });
+    else if (/\b(add|start|initiate|begin|prescribe|order)\b[^.\n]{0,40}\bdeferred\b|\bdeferred\b[^.\n]{0,20}\b(prior authorization|PA)\b/i.test(l))
+      add({ topic: `Order status unclear: ${l.replace(/\s+/g, " ").slice(0, 50)}`, question: `"${l.slice(0, 160)}" Was this medication/service ordered today or deferred to a later visit?`, options: ["Ordered today", "Deferred to a later visit", "Other (please specify)"], evidence: l });
+  }
+
+  // 3. Medication list vs plan drift
+  const medStart = lines.findIndex((l) => /^medications?\b/i.test(l));
+  if (medStart >= 0) {
+    const meds: Array<{ line: string; tokens: string[] }> = [];
+    for (let i = medStart + 1; i < lines.length; i++) {
+      const l = lines[i]!;
+      if (/^[A-Z][A-Z &/,\-()]{3,}$/.test(l)) break;
+      const m = /^[-•*]?\s*([A-Za-z][A-Za-z\- ]{2,40}?)\s+\d+(?:\.\d+)?\s*(mg|mcg|g|units?|ml|%)\b/i.exec(l);
+      if (m) meds.push({ line: l, tokens: drugTokens(m[1]!) });
+    }
+    const findMed = (phrase: string) => meds.find((m) => drugTokens(phrase).some((t) => m.tokens.includes(t)));
+    const planLines = lines.slice(medStart);
+    let n = 0;
+    const flag = (topic: string, line: string, medLine: string, what: string) => {
+      if (n >= 6) return;
+      n++;
+      add({ topic, question: `The plan says "${line.slice(0, 140)}" but the medication list still shows "${medLine.slice(0, 100)}". ${what}`, options: [], evidence: line });
+    };
+    for (const l of planLines) {
+      let m = /\b(discontinue[d]?|stop(?:ped)?|d\/c)\s+(?:the\s+)?([A-Za-z][A-Za-z\- ]{2,30}?)(?=[.,;]|\s+(?:and|due|because|given)\b|$)/i.exec(l);
+      if (m) {
+        const med = findMed(m[2]!);
+        if (med && !/discontinu|stopp|stopped|self[- ]discontinued|held/i.test(med.line)) flag(`Medication list: ${m[2]!.trim()} discontinued`, l, med.line, "Please update the medication list.");
+        continue;
+      }
+      m = /\b(increase|decrease|reduce|titrate|change)\s+([A-Za-z][A-Za-z\- ]{2,30}?)\s+(?:dose\s+)?from\s+(\d+(?:\.\d+)?)\s*(?:mg|mcg|units?|g|ml)?\s*(?:[a-z ]{0,14})?to\s+(\d+(?:\.\d+)?)/i.exec(l);
+      if (m) {
+        const med = findMed(m[2]!);
+        if (med && new RegExp(`\\b${m[3]}\\b`).test(med.line) && !new RegExp(`\\b${m[4]}\\b`).test(med.line)) flag(`Medication list: ${m[2]!.trim()} dose changed`, l, med.line, `Please update the list to the new dose (${m[4]}).`);
+        continue;
+      }
+      m = /\b(?:continue|reduce|decrease)\s+([A-Za-z][A-Za-z\-]{3,})\b[^.\n]*?\breduce\s+to\s+(\d+(?:\.\d+)?)\s*(?:mg|mcg|units?|g)\b[^.\n]*?\b(once|twice|daily|bid|qd)\b/i.exec(l);
+      if (m) {
+        const med = findMed(m[1]!);
+        const newFreq = /once|daily|qd/i.test(m[3]!) ? "once" : "twice";
+        const oldFreq = med ? (/twice|bid|two times/i.test(med.line) ? "twice" : /once|daily|qd/i.test(med.line) ? "once" : "") : "";
+        if (med && oldFreq && oldFreq !== newFreq) flag(`Medication list: ${m[1]} frequency changed`, l, med.line, "Please update the list to the new frequency.");
+      }
+    }
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ top-level review
+export type ReviewInput = {
+  report: Rec;
+  recordText: string;
+  payer?: string | null;
+  extracted?: unknown;
+  /** errors/warnings already produced by the CMS/NLM/RCM checks (NCCI, MUE, Excludes1, dx guards, E/M...). */
+  priorFindings?: Array<{ severity: string; area?: string; message: string }>;
+};
+
+const BLOCKING_AREAS = new Set(["dx_guard", "pointer", "clia", "g2211", "ecg", "global", "missed_charge", "em_level", "excludes1", "context", "addon"]);
+
+export function reviewClaim(a: ReviewInput): ClaimReview {
+  const dx = (Array.isArray(a.report["diagnoses"]) ? a.report["diagnoses"] : []).filter(isRec).map((d) => s(d["icd10_cm"]).toUpperCase()).filter(Boolean);
+  const lines = claimLines(a.report);
+  const billed: Billed[] = lines.map((l) => ({ code: l.code, modifiers: l.modifiers }));
+
+  const findings: ReviewFinding[] = [
+    ...checkPointers(a.report),
+    ...checkG2211(a.report, a.payer, a.recordText, a.extracted),
+    ...checkClia(a.report, a.recordText),
+    ...checkEcg(a.report, a.recordText),
+  ];
+  const missed = scanMissedCharges(a.recordText, billed);
+  for (const m of missed) findings.push({ severity: "warning", area: "missed_charge", code: m.code, message: m.message, suggestion: m.suggestion });
+  const queries: Q[] = [
+    ...missed.map((m) => ({ topic: `Possible missed charge ${m.code}`, question: `${m.message} ${m.suggestion}`, options: [] as string[] })),
+    ...scanDocQuality(a.recordText, dx),
+  ];
+
+  const prior = a.priorFindings ?? [];
+  const reasons: string[] = [];
+  for (const f of prior) if (f.severity === "error") reasons.push(`Error: ${f.message}`.slice(0, 220));
+  for (const f of prior) if (f.severity === "warning" && f.area && BLOCKING_AREAS.has(f.area)) reasons.push(`Check: ${f.message}`.slice(0, 220));
+  for (const f of findings) if (f.severity === "error" || (f.severity === "warning" && BLOCKING_AREAS.has(f.area))) reasons.push(`${f.severity === "error" ? "Error" : "Check"}: ${f.message}`.slice(0, 220));
+  const unique = [...new Set(reasons)];
+  return { verdict: unique.length ? "FIX_FIRST" : "READY_TO_BILL", reasons: unique.slice(0, 25), findings, queries };
+}
+
+// ------------------------------------------------------------------ E/M auto-correction (downwards only)
+export function autoCorrectEm(report: Rec, extracted: unknown, medicare?: boolean): { report: Rec; change: { from: string; to: string; reason: string } | null } {
+  const r = computeReportEm(report, extracted, medicare);
+  if (!r || r.audit.status !== "upcoded") return { report, change: null };
+  const to = r.em.recommended.code;
+  const procs = (Array.isArray(report["procedures"]) ? report["procedures"] : []) as unknown[];
+  const next = procs.map((p, i) => {
+    if (i !== r.lineIndex || !isRec(p)) return p;
+    const field = s(p["cpt"]) ? "cpt" : "hcpcs";
+    return { ...p, [field]: to, description: undefined, reasoning: `${s(p["reasoning"])} Auto-corrected from ${r.reportedCode} to ${to}: ${r.audit.message}`.trim(), auto_corrected_from: r.reportedCode };
+  });
+  return { report: { ...report, procedures: next }, change: { from: r.reportedCode, to, reason: r.audit.message } };
+}
+
+// ------------------------------------------------------------------ clean the AI validation block
+const CODE_IN_TEXT = /\b(\d{4}[0-9FTU]|[A-V]\d{4})\b/g;
+
+export function sanitizeValidation(validation: unknown, report: Rec): { validation: Rec; removed: number } {
+  if (!isRec(validation)) return { validation: {}, removed: 0 };
+  const present = new Set<string>();
+  const dxPresent = new Set<string>();
+  for (const l of claimLines(report)) { present.add(l.code); l.modifiers.forEach((m) => present.add(m)); }
+  for (const d of (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec)) dxPresent.add(s(d["icd10_cm"]).toUpperCase());
+  const absentIn = (t: string) => [...t.matchAll(CODE_IN_TEXT)].map((m) => m[1]!.toUpperCase()).some((c) => !present.has(c));
+  let removed = 0;
+  const v: Rec = { ...validation };
+
+  if (Array.isArray(v["code_reviews"])) {
+    v["code_reviews"] = (v["code_reviews"] as unknown[]).filter((c) => {
+      if (!isRec(c)) return true;
+      const code = s(c["code"]).toUpperCase();
+      const type = s(c["code_type"]).toUpperCase();
+      const gone = type === "ICD10" ? !dxPresent.has(code) : /^(CPT|HCPCS|MODIFIER)$/.test(type) ? !present.has(code) : false;
+      if (gone) removed++;
+      return !gone;
+    });
+  }
+  if (Array.isArray(v["guideline_checks"])) {
+    v["guideline_checks"] = (v["guideline_checks"] as unknown[]).map((g) => {
+      if (!isRec(g)) return g;
+      if (s(g["status"]).toUpperCase() === "FAIL" && absentIn(`${s(g["detail"])} ${s(g["fix"])}`)) { removed++; return { ...g, status: "FIXED", detail: `${s(g["detail"])} (already corrected in the final report)` }; }
+      return g;
+    });
+  }
+  if (Array.isArray(v["denial_risks"])) v["denial_risks"] = (v["denial_risks"] as unknown[]).filter((d) => { const gone = isRec(d) && absentIn(`${s(d["risk"])} ${s(d["prevention"])}`); if (gone) removed++; return !gone; });
+  if (Array.isArray(v["required_changes"])) v["required_changes"] = (v["required_changes"] as unknown[]).filter((t) => { const gone = typeof t === "string" && absentIn(t); if (gone) removed++; return !gone; });
+
+  const stillBad =
+    (Array.isArray(v["code_reviews"]) && (v["code_reviews"] as unknown[]).some((c) => isRec(c) && /NOT_BILLABLE|INVALID|REJECT/i.test(s(c["verdict"])))) ||
+    (Array.isArray(v["guideline_checks"]) && (v["guideline_checks"] as unknown[]).some((g) => isRec(g) && s(g["status"]).toUpperCase() === "FAIL"));
+  v["overall"] = stillBad ? "FIX_REQUIRED" : "VALIDATED";
+  return { validation: v, removed };
+}
+
+// ------------------------------------------------------------------ write the review back into the stored report
+export function finalizeReport(report: Rec, validation: unknown, review: Pick<ClaimReview, "verdict" | "reasons">): Rec {
+  const san = sanitizeValidation(validation, report);
+  const fr = isRec(report["final_recommendation"]) ? (report["final_recommendation"] as Rec) : {};
+  const aiStatement = s(fr["statement"]);
+  const aiMissing = Array.isArray(fr["missing_items"]) ? (fr["missing_items"] as unknown[]).map(s) : [];
+  const verdict = review.verdict;
+  return {
+    ...report,
+    compliance_validation: { ...san.validation, ...(san.removed ? { stale_items_removed: san.removed } : {}) },
+    final_recommendation: {
+      ...fr,
+      verdict: verdict === "READY_TO_BILL" && s(fr["verdict"]) === "CANNOT_CODE_SAFELY" ? "CANNOT_CODE_SAFELY" : verdict,
+      statement: verdict === "READY_TO_BILL" ? aiStatement : `Review needed before billing (${review.reasons.length} item${review.reasons.length === 1 ? "" : "s"} found by the deterministic checks). ${aiStatement}`.trim(),
+      missing_items: [...new Set([...aiMissing, ...review.reasons])].slice(0, 30),
+      ai_verdict: s(fr["verdict"]) || null,
+    },
+  };
+}

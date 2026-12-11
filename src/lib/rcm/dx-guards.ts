@@ -2,8 +2,10 @@
 // so a few well-known, high-frequency mistakes are re-checked here from the code and the evidence quote alone.
 // These are findings (warnings/errors with a suggested code), never silent rewrites.
 
-export type DxGuardFinding = { severity: "error" | "warning"; code: string; message: string; suggestion: string };
-type Dx = { code: string; text: string };
+export type DxGuardFinding = { severity: "error" | "warning" | "info"; code: string; message: string; suggestion: string };
+/** text = evidence quote + reasoning; quote = the evidence quote alone (used for uncertainty wording). */
+type Dx = { code: string; text: string; quote?: string };
+export type DxGuardOptions = { inpatient?: boolean };
 
 const OBESITY_CLASS: Record<string, string> = { "1": "E66.811", "2": "E66.812", "3": "E66.813" };
 
@@ -17,7 +19,7 @@ function classOf(text: string): string | null {
   const v = m[1]!.toUpperCase();
   return v === "I" ? "1" : v === "II" ? "2" : v === "III" ? "3" : v;
 }
-export function checkDxGuards(dx: Dx[]): DxGuardFinding[] {
+export function checkDxGuards(dx: Dx[], opts: DxGuardOptions = {}): DxGuardFinding[] {
   const out: DxGuardFinding[] = [];
   const codes = dx.map((d) => d.code.toUpperCase());
   const has = (re: RegExp) => codes.some((c) => re.test(c));
@@ -59,5 +61,45 @@ export function checkDxGuards(dx: Dx[]): DxGuardFinding[] {
   const dm = codes.find((c) => /^E1[013]\./.test(c));
   if (dm && /hyperglyc/i.test(allText) && !has(/^E1[013]\.65$/))
     out.push({ severity: "warning", code: dm, message: "Diabetes is documented with hyperglycemia (e.g. 'uncontrolled with hyperglycemia') but no diabetes-with-hyperglycemia code is reported.", suggestion: `Add ${dm.slice(0, 3)}.65 (diabetes mellitus with hyperglycemia).` });
+  // ---- Hypertension combination codes (ICD-10-CM guideline I.C.9.a) ----
+  const hasI10 = has(/^I10$/);
+  if (hasI10 && has(/^I1[123]\./))
+    out.push({ severity: "error", code: "I10", message: "I10 is reported together with a hypertensive combination code (I11/I12/I13).", suggestion: "Remove I10. The combination code already includes the hypertension." });
+  if (hasI10 && has(/^N18\./) && !has(/^I1[23]\./))
+    out.push({ severity: "error", code: "I10", message: "Hypertension and chronic kidney disease are both coded, but ICD-10-CM presumes the relationship.", suggestion: "Use I12.- (or I13.- if heart failure is also present) plus the N18.- stage code instead of I10." });
+  if (hasI10 && has(/^I50\./) && !has(/^I1[13]\./))
+    out.push({ severity: "error", code: "I10", message: "Hypertension and heart failure are both coded, but ICD-10-CM presumes the relationship.", suggestion: "Use I11.0 (or I13.- with CKD) plus I50.- instead of I10." });
+  if (has(/^I12\./) && !has(/^N18\./))
+    out.push({ severity: "warning", code: codes.find((c) => /^I12\./.test(c)) ?? "I12.9", message: "I12.- is reported without an N18.- code for the CKD stage.", suggestion: "Add the N18.- code for the documented CKD stage (N18.9 if the stage is not documented)." });
+  if (has(/^I11\.0$/) && !has(/^I50\./))
+    out.push({ severity: "warning", code: "I11.0", message: "I11.0 is reported without an I50.- heart-failure type code.", suggestion: "Add I50.- for the type and acuity of heart failure." });
+
+  // ---- Diabetes consistency ----
+  if (has(/^E1[0-3]\.22$/) && !has(/^N18\./))
+    out.push({ severity: "warning", code: codes.find((c) => /^E1[0-3]\.22$/.test(c)) ?? "E11.22", message: "Diabetic CKD is reported without an N18.- stage code.", suggestion: "Add the N18.- code for the CKD stage." });
+  if (has(/^E1[0-3]\.9$/) && has(/^E1[0-3]\.(?!9$)/))
+    out.push({ severity: "error", code: codes.find((c) => /^E1[0-3]\.9$/.test(c)) ?? "E11.9", message: "A 'diabetes without complications' code is reported together with a diabetes complication code.", suggestion: "Remove E11.9 (or E10.9); report only the specific complication codes." });
+  if (has(/^Z68\./) && !has(/^(E66\.|E40|E41|E42|E43|E44|E45|E46|R63\.[04]|E64\.|E65)/))
+    out.push({ severity: "warning", code: codes.find((c) => /^Z68\./.test(c)) ?? "Z68", message: "A BMI (Z68.-) code is reported without an associated weight diagnosis (obesity, overweight, underweight or malnutrition) documented by the provider.", suggestion: "BMI codes are secondary only. Add the provider-documented weight diagnosis or remove Z68.-." });
+
+  // ---- Uncertain diagnoses (professional / outpatient setting) ----
+  if (!opts.inpatient) {
+    for (const d of dx) {
+      const c = d.code.toUpperCase();
+      if (/^[RZ]/.test(c)) continue; // symptom and status codes are the correct fallback
+      const q = d.quote ?? d.text;
+      if (/\b(possible|probable|suspected|suspicious for|rule[- ]?out|r\/o|questionable|cannot (rule|exclude)|versus|vs\.?)\b/i.test(q))
+        out.push({ severity: "error", code: c, message: `${c} is supported only by uncertain wording ("${q.slice(0, 90)}"). Outpatient/professional rules do not allow coding probable, suspected or rule-out diagnoses.`, suggestion: "Code the documented sign/symptom instead, or query the provider for a confirmed diagnosis." });
+      else if (/\b(likely|consistent with|suggestive of|compatible with|appears to)\b/i.test(q))
+        out.push({ severity: "warning", code: c, message: `${c} rests on soft wording ("${q.slice(0, 90)}"). 'Likely' and 'consistent with' count as uncertain in outpatient coding.`, suggestion: "Confirm the provider documented the diagnosis definitively, otherwise code the symptom." });
+    }
+  }
+
+  // ---- Symptoms attributed to an already-coded disease (integral symptoms) ----
+  for (const d of dx) {
+    const c = d.code.toUpperCase();
+    if (/^R(53\.8|53\.1|63\.|06\.0|60\.|11\.|10\.|19\.7)/.test(c) && /\b(due to|secondary to|attributed to|multifactorial|result of|caused by)\b/i.test(d.text))
+      out.push({ severity: "info", code: c, message: `${c} is attributed to another condition in the note. Symptoms routinely associated with a coded disease are not reported separately (guideline I.B.5).`, suggestion: "Keep it only if the symptom is not integral to the disease and the provider addressed it separately." });
+  }
   return out;
 }

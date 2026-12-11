@@ -16,6 +16,8 @@ type Summary = {
   em_audit: { status: string; message: string } | null;
   privacy?: { vault_persisted: boolean; warnings: string[]; stats: Record<string, number> };
   ocr_flags_open: number;
+  review?: { verdict: string; reasons: string[]; findings: Array<{ severity: string; area: string; code?: string; message: string; suggestion?: string }> };
+  em_auto_corrected?: { from: string; to: string; reason: string } | null;
 };
 
 const tone = (n: number) => (n >= 90 ? "text-green-600" : n >= 70 ? "text-amber-600" : "text-red-600");
@@ -48,6 +50,21 @@ export function RcmSummaryPanel({ report, caseId }: { report: unknown; caseId: s
           </div>
         ))}
       </div>
+      {s.review && (
+        <div className={`rounded-md border p-2 text-xs ${s.review.verdict === "READY_TO_BILL" ? "border-green-600/40" : "border-amber-600/60"}`}>
+          <div className="flex items-center gap-2">
+            <span className="font-semibold">Deterministic claim review</span>
+            <Badge variant={s.review.verdict === "READY_TO_BILL" ? "default" : "destructive"}>{s.review.verdict === "READY_TO_BILL" ? "No blocking issues" : `Fix first (${s.review.reasons.length})`}</Badge>
+          </div>
+          {s.em_auto_corrected && <p className="mt-1">E/M auto-corrected from <b>{s.em_auto_corrected.from}</b> to <b>{s.em_auto_corrected.to}</b>: {s.em_auto_corrected.reason}</p>}
+          {s.review.reasons.length > 0 && (
+            <ul className="mt-1 list-disc space-y-0.5 pl-4">{s.review.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+          )}
+          {s.review.findings.filter((f) => f.severity === "info").length > 0 && (
+            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">{s.review.findings.filter((f) => f.severity === "info").map((f, i) => <li key={i}>{f.message}{f.suggestion ? ` ${f.suggestion}` : ""}</li>)}</ul>
+          )}
+        </div>
+      )}
       {s.em && (
         <div className="rounded-md border p-2 text-xs">
           <div className="font-semibold">E/M level (deterministic AMA MDM / time)</div>
