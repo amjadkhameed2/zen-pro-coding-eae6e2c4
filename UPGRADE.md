@@ -61,3 +61,22 @@ The AI output varies between runs, so these checks re-verify the finished report
 - Global-surgery modifiers 24/79 across different dates need the patient's surgical history, which a single note does not contain.
 - Estimated dollars need the full Physician Fee Schedule file. Re-export `PPRRVU2026` with the columns `NON-FAC PE RVU`, `FACILITY PE RVU`, `MP RVU`, `NON-FACILITY TOTAL`, `FACILITY TOTAL` (plus the ones you already load) and run `load-cms-to-turso.mjs --only=pfs`. The estimate is national (no locality GPCI).
 - The deterministic layer reads the note text with patterns. It reduces misses, it does not replace a certified coder's review.
+
+## Auto-correction layer (v2)
+
+Root cause found on the fake record: the client-side "token saver" (`medicalFilter.ts`) dropped the section
+"TESTS PERFORMED IN OFFICE TODAY", so neither the AI nor the rule checks ever saw the ECG and the POC A1c.
+Fixes:
+
+| Area | Change |
+|---|---|
+| `medicalFilter.ts` | New keep-section "In-office services"; unknown ALL-CAPS section titles are kept; service lines (ECG, POC, CLIA, cryotherapy, injection...) survive inside dropped sections. |
+| `coding.functions.ts` | The deterministic layer now reads the FULL transcription (nothing from it goes to an AI), not the filtered text. |
+| `claim-corrections.ts` (new) | (1) Lesion-count codes: 1 = 17000, 2-14 = 17000 + 17003 x(n-1), 15+ = 17004; ambiguous counts are never guessed. (2) Procedure/test lines re-linked to a diagnosis that supports them (AK -> L57.0, ECG -> cardiac dx, A1c/glucose -> diabetes dx); an error when no supporting dx exists. (3) Auto-add only when the note says performed AND resulted/interpreted: 93000 (written interpretation), 83036-QW (CLIA-waived). |
+| `claim-review.ts` | `finalizeReport` writes the deterministic reasons into `scrubbing.checks`, so "All passed" never sits next to open items; validation overall becomes FIX_REQUIRED when the verdict is FIX_FIRST. |
+| `pipeline.server.ts` | Medical-necessity score counts only lines with a RELEVANT diagnosis (not any pointer). |
+| `RcmSummaryPanel.tsx` | Every auto-correction is listed ("Verify against the chart"). |
+
+Limits: relevance map covers AK destruction, ECG, A1c/glucose only; other procedures still need an LCD/Article
+coverage table (planned). Auto-add is limited to two services on purpose; everything else stays a query.
+Lesion-count correction handles actinic keratosis destruction only (not warts 17110/17111 or skin tags).
