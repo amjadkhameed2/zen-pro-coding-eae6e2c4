@@ -3,7 +3,14 @@
 // Findings only: it never adds a charge by itself (the coder confirms against the chart).
 // Services that were only ordered / scheduled / sent out / referred / declined are never flagged.
 
-export type MissedChargeFinding = { severity: "warning"; code: string; message: string; suggestion: string };
+export type MissedChargeFinding = {
+  severity: "warning"; code: string; message: string; suggestion: string;
+  /** The note line the finding is based on (literal text). */
+  evidence: string;
+  /** true only when the note states performed + resulted/interpreted unambiguously: the engine may add the line itself. */
+  auto: boolean;
+  modifiers: string[];
+};
 export type Billed = { code: string; modifiers: string[] };
 
 const NOT_PERFORMED = /\b(order(ed)?|will (be )?(obtain|perform|order|do|repeat|give|administer)|schedul\w*|to be (done|performed|given)|referr\w*|outside|send out|sent out|if needed|consider\w*|deferred|pending|next (week|visit|month)|declined|refused|recommend\w*|due (for|on)|offered|not (performed|done|given|administered|discussed)|plan(ned)? (to|for)|follow[- ]up with)\b/i;
@@ -19,8 +26,8 @@ export function scanMissedCharges(text: string, billed: Billed[]): MissedChargeF
   const has = (...c: string[]) => c.some((x) => codes.has(x));
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const performed = (l: string) => PERFORMED.test(l) && !NOT_PERFORMED.test(l);
-  const push = (code: string, what: string, line: string, suggestion: string) =>
-    out.push({ severity: "warning", code, message: `Possible missed charge: ${what} ("${line.slice(0, 110)}") but no matching code is on the claim.`, suggestion });
+  const push = (code: string, what: string, line: string, suggestion: string, opt: { auto?: boolean; modifiers?: string[] } = {}) =>
+    out.push({ severity: "warning", code, message: `Possible missed charge: ${what} ("${line.slice(0, 110)}") but no matching code is on the claim.`, suggestion, evidence: line, auto: !!opt.auto, modifiers: opt.modifiers ?? [] });
 
   // 12-lead ECG performed and/or interpreted in the office
   const ecg = find(lines, /\b(electrocardiogram|ecg|ekg)\b/i, performed, (l) => !/\b(prior|previous|old|last|repeat)\s+(ecg|ekg|electrocardiogram)\b|\bhistory of (an? )?(ecg|ekg|electrocardiogram)\b|\b(ecg|ekg) in (19|20)\d\d\b/i.test(l));
@@ -28,12 +35,15 @@ export function scanMissedCharges(text: string, billed: Billed[]): MissedChargeF
     const interp = /interpret|read by|report/i.test(ecg);
     const tracing = /tracing|obtained|performed/i.test(ecg);
     const code = interp && tracing ? "93000" : interp ? "93010" : "93005";
-    push(code, "an ECG appears to have been done in the office", ecg, `Add ${code}${code === "93000" ? " (tracing + interpretation and report)" : ""} if a written interpretation and report exist in the chart.`);
+    push(code, "an ECG appears to have been done in the office", ecg, `Add ${code}${code === "93000" ? " (tracing + interpretation and report)" : ""} if a written interpretation and report exist in the chart.`, { auto: code === "93000" && /\b(interpretation|report)\b[^\n]*\b(written|filed|signed|documented)\b|\b(written|filed)\b[^\n]*\b(interpretation|report)\b/i.test(ecg) });
   }
 
   // Point-of-care HbA1c (QW modifier is checked separately by the CLIA rule)
   const a1c = find(lines, /\b(point[- ]of[- ]care|poc|in[- ]office|clia[- ]waived)\b/i, /\b(hemoglobin a1c|hba1c|a1c)\b/i, performed);
-  if (a1c && !has("83036", "83037")) push("83036", "a point-of-care HbA1c was resulted in the office", a1c, "Add 83036" + (/clia[- ]waived|waived/i.test(a1c) ? "-QW (CLIA-waived test)." : "."));
+  if (a1c && !has("83036", "83037")) {
+    const waived = /clia[- ]waived|waived/i.test(a1c);
+    push("83036", "a point-of-care HbA1c was resulted in the office", a1c, "Add 83036" + (waived ? "-QW (CLIA-waived test)." : "."), { auto: /\b(performed|resulted|done)\b/i.test(a1c) && /\b\d{1,2}(\.\d)?\s*%/.test(a1c), modifiers: waived ? ["QW"] : [] });
+  }
 
   // Point-of-care glucose
   const glu = find(lines, /\b(point[- ]of[- ]care|poc|fingerstick|finger[- ]stick|in[- ]office|clinic)\b[^\n]*\bglucose\b|\bglucose\b[^\n]*\b(point[- ]of[- ]care|poc|in[- ]office)\b/i, performed, (l) => !HISTORY_OR_HOME.test(l));

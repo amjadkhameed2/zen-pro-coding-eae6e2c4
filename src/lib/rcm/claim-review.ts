@@ -219,6 +219,8 @@ export type ReviewInput = {
   extracted?: unknown;
   /** errors/warnings already produced by the CMS/NLM/RCM checks (NCCI, MUE, Excludes1, dx guards, E/M...). */
   priorFindings?: Array<{ severity: string; area?: string; message: string }>;
+  /** findings produced by applyClaimCorrections (unsupported procedures, info about auto-corrections). */
+  extraFindings?: ReviewFinding[];
 };
 
 const BLOCKING_AREAS = new Set(["dx_guard", "pointer", "clia", "g2211", "ecg", "global", "missed_charge", "em_level", "excludes1", "context", "addon"]);
@@ -233,6 +235,7 @@ export function reviewClaim(a: ReviewInput): ClaimReview {
     ...checkG2211(a.report, a.payer, a.recordText, a.extracted),
     ...checkClia(a.report, a.recordText),
     ...checkEcg(a.report, a.recordText),
+    ...(a.extraFindings ?? []),
   ];
   const missed = scanMissedCharges(a.recordText, billed);
   for (const m of missed) findings.push({ severity: "warning", area: "missed_charge", code: m.code, message: m.message, suggestion: m.suggestion });
@@ -311,9 +314,20 @@ export function finalizeReport(report: Rec, validation: unknown, review: Pick<Cl
   const aiStatement = s(fr["statement"]);
   const aiMissing = Array.isArray(fr["missing_items"]) ? (fr["missing_items"] as unknown[]).map(s) : [];
   const verdict = review.verdict;
+  // The AI's own scrubbing list is written before the deterministic checks. Never show "All passed" next to open items.
+  const aiChecks = isRec(report["scrubbing"]) && Array.isArray((report["scrubbing"] as Rec)["checks"]) ? ((report["scrubbing"] as Rec)["checks"] as unknown[]) : [];
+  const detChecks = review.reasons.map((r) => ({
+    check: "Deterministic claim review",
+    category: "Claim Scrubbing",
+    status: r.startsWith("Error") ? "ERROR" : "WARNING",
+    detail: r.replace(/^(Error|Check): /, ""),
+    fix: "See the physician queries and the claim review block.",
+  }));
+  const scrubbing = { ...(isRec(report["scrubbing"]) ? (report["scrubbing"] as Rec) : {}), checks: [...detChecks, ...aiChecks.filter((c) => !(isRec(c) && s(c["check"]) === "Deterministic claim review"))] };
   return {
     ...report,
-    compliance_validation: { ...san.validation, ...(san.removed ? { stale_items_removed: san.removed } : {}) },
+    scrubbing,
+    compliance_validation: { ...san.validation, ...(verdict === "FIX_FIRST" ? { overall: "FIX_REQUIRED" } : {}), ...(san.removed ? { stale_items_removed: san.removed } : {}) },
     final_recommendation: {
       ...fr,
       verdict: verdict === "READY_TO_BILL" && s(fr["verdict"]) === "CANNOT_CODE_SAFELY" ? "CANNOT_CODE_SAFELY" : verdict,

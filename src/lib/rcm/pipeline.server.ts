@@ -1,5 +1,6 @@
 // Server-only: privacy + enrichment steps wrapped around the existing coding pipeline.
-import { reviewClaim, type ClaimReview } from "./claim-review";
+import { reviewClaim, claimLines, type ClaimReview } from "./claim-review";
+import { lineHasSupportingDx, type ClaimCorrectionResult } from "./claim-corrections";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { deidentify, findResidualIdentifiers, reidentifyDeep, unshiftIsoDate, type VaultEntry } from "./deidentify";
 import { loadVault, saveVault, vaultKeyConfigured } from "./phi-vault.server";
@@ -65,6 +66,7 @@ export type RcmSummary = {
   ocr_flags_open: number;
   review: { verdict: "READY_TO_BILL" | "FIX_FIRST"; reasons: string[]; findings: ClaimReview["findings"] };
   em_auto_corrected?: { from: string; to: string; reason: string } | null;
+  corrections?: Array<{ kind: string; code: string; message: string }>;
 };
 
 export function buildRcmSummary(args: {
@@ -78,6 +80,7 @@ export function buildRcmSummary(args: {
   conversionFactor?: number;
   payer?: string | null;
   extracted?: unknown;
+  corrections?: ClaimCorrectionResult;
 }): RcmSummary {
   const r = args.report;
   const dx = (Array.isArray(r["diagnoses"]) ? r["diagnoses"] : []).filter(isRec);
@@ -88,8 +91,8 @@ export function buildRcmSummary(args: {
     ...procs.map((p) => ({ code: str(p["cpt"] || p["hcpt"] || p["hcpcs"]), quote: str(p["evidence_quote"]) })),
   ]);
   // Deterministic claim review (pointers, G2211, QW, ECG, missed charges, documentation queries, verdict)
-  const review: ClaimReview = reviewClaim({ report: r, recordText: args.recordText, payer: args.payer ?? null, extracted: args.extracted, priorFindings: args.checks.findings });
-  const withDx = procs.filter((p) => Array.isArray(p["dx_pointers"]) && (p["dx_pointers"] as unknown[]).length > 0).length;
+  const review: ClaimReview = reviewClaim({ report: r, recordText: args.recordText, payer: args.payer ?? null, extracted: args.extracted, priorFindings: args.checks.findings, extraFindings: args.corrections?.findings ?? [] });
+  const withDx = claimLines(r).filter((l) => lineHasSupportingDx(r, l)).length;
   const scores = computeScores({
     findings: [...args.checks.findings, ...review.findings], documentationGaps: gaps, procedureCount: procs.length, proceduresWithSupportingDx: withDx,
     unresolvedOcrFlags: args.ocrFlagsOpen, unverifiedEvidence: evidence.filter((e) => !e.verified).length, memory: args.memory,
@@ -101,6 +104,7 @@ export function buildRcmSummary(args: {
     em: args.checks.rcm?.em ?? null, em_audit: args.checks.rcm?.em_audit ?? null, rules_version: args.checks.rcm?.rules_version ?? null,
     privacy: { deidentified: true, vault_persisted: args.privacy.persisted, date_shift: true, stats: args.privacy.stats, warnings: args.privacy.warnings },
     ocr_flags_open: args.ocrFlagsOpen,
+    corrections: args.corrections?.corrections ?? [],
   };
 }
 export { gradeMemory };
