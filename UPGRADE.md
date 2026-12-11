@@ -36,3 +36,28 @@
 - RVU dollars use the Medicare fee-schedule RVUs in your Turso table x a default CF (33.4009); payer contract rates differ.
 - Upgrade packs hot-apply **data** only. Code upgrades (full-project zip) are archived and need a redeploy.
 - The built-in Excludes1 seed is small; load the CMS Tabular XML pack for the full list.
+
+---
+
+## Claim-review upgrade (deterministic layer after the AI)
+
+The AI output varies between runs, so these checks re-verify the finished report from the record text and fixed rules. They produce findings and physician queries; they never invent a service or diagnosis. The only automatic change is lowering an E/M level that is higher than the documentation supports.
+
+| Area | What is checked |
+|---|---|
+| E/M | MDM vs time; time spent on separately billed procedures is subtracted ("42 min including 8 min for cryotherapy" = 34 min); an upcoded level is corrected downwards |
+| Diagnosis pointers | 1-based, 1-4 per line, none out of range, no 0-based indexes, primary diagnosis first |
+| Missed charges | ECG, POC A1c/glucose/strep/flu/pregnancy, urinalysis, injections, vaccines, spirometry, screening instruments, tobacco counselling, advance care planning, venipuncture; services that were only ordered/scheduled/referred are ignored |
+| CLIA | QW required on common waived tests (83036, 82947, 85018, 87880, 87804, 86308) |
+| G2211 | Needs an office E/M; with modifier 25 only when the other service is preventive/vaccine; Medicare suggestion when a chronic condition is managed |
+| ECG | 93000 vs 93010 against place of service |
+| Global periods | E/M billed with a 000/010/090-day procedure needs 25/57/24 (reads the CMS table in Turso) |
+| ICD-10 | I10 vs I11/I12/I13 combinations, E11.9 with complications, BMI without obesity diagnosis, uncertain wording in outpatient notes, obesity class codes, hyperglycemia/hypoglycemia, integral symptoms |
+| Documentation | hypoglycemia documented but not coded, incomplete/contradictory plan lines, medication list vs plan changes |
+| Verdict | READY_TO_BILL only when no blocking finding remains; the AI's own verdict is kept as `ai_verdict`; stale statements about codes no longer on the claim (for example a replaced 17004) are removed from the validation block |
+
+### Limits (read before relying on it)
+- QW list, global-period handling and G2211 policy are encoded from public CMS rules and must be re-checked every year. Extend lists through an Upgrade Pack when CMS changes them.
+- Global-surgery modifiers 24/79 across different dates need the patient's surgical history, which a single note does not contain.
+- Estimated dollars need the full Physician Fee Schedule file. Re-export `PPRRVU2026` with the columns `NON-FAC PE RVU`, `FACILITY PE RVU`, `MP RVU`, `NON-FACILITY TOTAL`, `FACILITY TOTAL` (plus the ones you already load) and run `load-cms-to-turso.mjs --only=pfs`. The estimate is national (no locality GPCI).
+- The deterministic layer reads the note text with patterns. It reduces misses, it does not replace a certified coder's review.
