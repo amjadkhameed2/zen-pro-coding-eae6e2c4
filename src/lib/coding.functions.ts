@@ -8,6 +8,7 @@ import { filterCodingReferences, formatCodingReferences } from "./code-reference
 import { addClinicalContext } from "./clinical-context";
 import { applyPrivacy, buildRcmSummary } from "./rcm/pipeline.server";
 import { autoCorrectEm, finalizeReport } from "./rcm/claim-review";
+import { applyClaimCorrections } from "./rcm/claim-corrections";
 import { lookupMemory, memoryPromptHint, partsFromCase } from "./rcm/memory.server";
 import { getRules } from "./rcm/rules-store.server";
 
@@ -302,13 +303,16 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     const validation = privacy.restore(validated.validation);
     const fixed = validated.fixed;
     // E/M level above what MDM/time supports is corrected downwards deterministically.
-    const emFix = autoCorrectEm(restoredReport as never, extractedJson, /medicare/i.test(caseRow?.payer ?? ""));
+    // Deterministic text for the rule layer = the FULL transcription (nothing is sent to an AI from here).
+    const fullText = usable.map((d) => d.ocr_text ?? "").join("\n\n");
+    const fix = applyClaimCorrections(restoredReport as never, fullText);
+    const emFix = autoCorrectEm(fix.report as never, extractedJson, /medicare/i.test(caseRow?.payer ?? ""));
     const finalReport = emFix.report as typeof restoredReport;
     const finalChecks = await (await import("./compliance.server")).runComplianceChecks({ report: finalReport as never, dateOfService: dosTrue, extracted: extractedJson });
     const rcm_summary = buildRcmSummary({
-      report: finalReport, recordText: combined, checks: finalChecks as never,
+      report: finalReport, recordText: fullText, checks: finalChecks as never,
       pos: ctxParts.pos, memory: fullMemory.grade, privacy, ocrFlagsOpen: await openOcrFlags(data.caseId),
-      payer: caseRow?.payer ?? null, extracted: extractedJson,
+      payer: caseRow?.payer ?? null, extracted: extractedJson, corrections: fix,
     });
     if (emFix.change) rcm_summary.em_auto_corrected = emFix.change;
     const storedReport = { ...finalizeReport(finalReport as never, validation, rcm_summary.review), rcm_summary } as never;
@@ -436,13 +440,15 @@ ${aiText.slice(0, 80_000)}`,
     const restoredReport = privacy.restore(validated.finalReport);
     const validation = privacy.restore(validated.validation);
     const fixed = validated.fixed;
-    const emFix = autoCorrectEm(restoredReport as never, extracted, /medicare/i.test(casePayer ?? ""));
+    const fullText = docs.map((d) => d.ocr_text ?? "").join("\n\n");
+    const fix = applyClaimCorrections(restoredReport as never, fullText);
+    const emFix = autoCorrectEm(fix.report as never, extracted, /medicare/i.test(casePayer ?? ""));
     const finalReport = emFix.report as typeof restoredReport;
     const ctxParts = partsFromCase({ payer: casePayer, dos: dosTrue, extracted });
     const cptSet = ((finalReport as unknown as { procedures?: Array<{ cpt?: string | null; hcpcs?: string | null }> }).procedures ?? []).map((p) => (p.cpt || p.hcpcs || "").toUpperCase()).filter(Boolean);
     const fullMemory = await lookupMemory({ ...ctxParts, cptSet }, "full");
     const finalChecks = await (await import("./compliance.server")).runComplianceChecks({ report: finalReport as never, dateOfService: dosTrue, extracted });
-    const rcm_summary = buildRcmSummary({ report: finalReport, recordText: combined, checks: finalChecks as never, pos: ctxParts.pos, memory: fullMemory.grade, privacy, ocrFlagsOpen: 0, payer: casePayer, extracted });
+    const rcm_summary = buildRcmSummary({ report: finalReport, recordText: fullText, checks: finalChecks as never, pos: ctxParts.pos, memory: fullMemory.grade, privacy, ocrFlagsOpen: 0, payer: casePayer, extracted, corrections: fix });
     if (emFix.change) rcm_summary.em_auto_corrected = emFix.change;
     const storedReport = { ...finalizeReport(finalReport as never, validation, rcm_summary.review), rcm_summary } as never;
     await privacy.persist();
