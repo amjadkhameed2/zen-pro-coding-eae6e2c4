@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import fs from "node:fs";
 import { checkPointers, checkG2211, checkClia, checkEcg, checkEmWithProcedure, scanDocQuality, sanitizeValidation, finalizeReport, autoCorrectEm, reviewClaim } from "@/lib/rcm/claim-review";
 import { scanMissedCharges } from "@/lib/rcm/missed-charges";
 import { checkDxGuards } from "@/lib/rcm/dx-guards";
@@ -6,6 +7,7 @@ import { checkDxGuards } from "@/lib/rcm/dx-guards";
 const dxs = (n: number) => Array.from({ length: n }, (_, i) => ({ icd10_cm: `E11.${i}` }));
 const proc = (cpt: string, extra: Record<string, unknown> = {}) => ({ cpt, modifiers: [], dx_pointers: [1], place_of_service: "11", ...extra });
 
+const FIXTURE = process.env["FAKE_MR_PATH"] ?? "";
 describe("pointers", () => {
   it("accepts valid 1-based pointers", () => expect(checkPointers({ diagnoses: dxs(3), procedures: [proc("99214", { dx_pointers: [1, 2, 3] })] }).filter((f) => f.severity !== "info")).toEqual([]));
   it("rejects out-of-range, zero-based, >4 and missing pointers", () => {
@@ -42,6 +44,21 @@ describe("CLIA / ECG / global", () => {
     const g = new Map([["17000", "010"]]);
     expect(checkEmWithProcedure([{ code: "99214", modifiers: [] }, { code: "17000", modifiers: [] }], g).length).toBe(1);
     expect(checkEmWithProcedure([{ code: "99214", modifiers: ["25"] }, { code: "17000", modifiers: [] }], g)).toEqual([]);
+  });
+});
+
+const note = (FIXTURE !== "" && fs.existsSync(FIXTURE)) ? fs.readFileSync(FIXTURE, "utf8") : "";
+describe.skipIf(!note)("fake MR doc quality", () => {
+  it("hypoglycemia query, garbled order query, medication drift", () => {
+    const q = scanDocQuality(note, ["E11.22", "N18.32", "E11.65"]);
+    const topics = q.map((x) => x.topic).join(" | ");
+    expect(topics).toContain("Hypoglycemia documented, not coded");
+    expect(topics).toContain("Unclear statement: ");
+    expect(topics.toLowerCase()).toContain("metformin");
+    expect(topics.toLowerCase()).toContain("amlodipine");
+  });
+  it("hypoglycemia query disappears once E11.649 is coded", () => {
+    expect(scanDocQuality(note, ["E11.22", "E11.649"]).some((x) => x.topic.startsWith("Hypoglycemia"))).toBe(false);
   });
 });
 
