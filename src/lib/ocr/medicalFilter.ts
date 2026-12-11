@@ -44,6 +44,10 @@ const KEEP: Array<{ name: string; re: RegExp }> = [
     re: /^(labs?|laboratory(\s+(results|data))?|radiology|imaging|diagnostic\s+(studies|tests|results)|results|studies|x-?ray|ct|mri|ultrasound|pathology|ecg|ekg|echo(cardiogram)?)\b/i,
   },
   {
+    name: "In-office services",
+    re: /^(tests?\s+(performed|done|obtained|completed)|(in[- ]?office|office|point[- ]of[- ]care|poc|bedside)\s+(tests?|testing|procedures?|services?|diagnostics?|labs?)|services?\s+(performed|rendered|provided)|diagnostic\s+(tests?|studies)\s+(performed|done)|procedures?\s+(done|completed)|time\s+statement|total\s+time|counsel(l)?ing|screenings?)\b/i,
+  },
+  {
     name: "Plan",
     re: /^(plan|disposition|follow[\s-]?up|recommendations?|discharge\s+(plan|instructions)|treatment\s+plan)\b/i,
   },
@@ -56,6 +60,9 @@ const DROP_HEADING =
 // ---- 3. Demographic / encounter lines we must never lose -------------------
 const KEEP_LINE =
   /\b(patient(\s+name)?|name|dob|date\s+of\s+birth|mrn|account|acct|sex|gender|age|dos|date\s+of\s+(service|visit|procedure|surgery|admission|discharge)|visit\s+date|encounter|document\s*(no|number|#)|doc\s*#|insurance|payer|member\s*id|policy|group\s*(no|number|#)|npi|provider|physician|surgeon|attending|referring|rendering|place\s+of\s+service|pos|facility|specialty|total\s+time|time\s+spent|minutes?|start\s+time|stop\s+time|end\s+time)\b\s*[:#-]/i;
+// In-office services / procedures must never be filtered out, wherever they sit in the note.
+const SERVICE_LINE =
+  /\b(ecg|ekg|electrocardiogram|point[- ]of[- ]care|poc\b|clia|cryotherapy|cryosurgery|liquid nitrogen|destruction of|biopsy|excision|injection|injected|administered|vaccine|spirometry|nebuli[sz]er|dipstick|swab|venipuncture|tracing|interpret\w*|consent obtained)\b/i;
 const TIME_LINE = /\b(\d{1,3})\s*(min(ute)?s?|hours?|hrs?)\b/i;
 
 // ---- 4. Boilerplate to remove ----------------------------------------------
@@ -154,6 +161,12 @@ export function trimMedicalText(input: string | string[]): FilterResult {
       if (KEEP_LINE.test(line)) out.push(line);
       continue;
     }
+    if (!keep && h.kind === "none" && line.trim().length > 3 && line.trim().length <= 60 && line.trim() === line.trim().toUpperCase() && /[A-Z]{3}/.test(line)) {
+      // An unrecognised ALL-CAPS section title: relevance unknown, so keep it (accuracy over token savings).
+      keep = true;
+      out.push(line);
+      continue;
+    }
     if (keep) {
       if (!sawKeepHeading) {
         headerLines++;
@@ -162,6 +175,7 @@ export function trimMedicalText(input: string | string[]): FilterResult {
       out.push(line);
     } else if (
       KEEP_LINE.test(line) ||
+      SERVICE_LINE.test(line) ||
       (TIME_LINE.test(line) && /\b(total|spent|face|counsel|time)\b/i.test(line))
     ) {
       out.push(line);
