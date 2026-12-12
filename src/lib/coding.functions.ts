@@ -15,7 +15,6 @@ import { getRules } from "./rcm/rules-store.server";
 import { getTurso } from "./turso.server";
 import { getGroundedIcdOptions } from "./rcm/guards/turso-grounding";
 import { runFinalClaimGate } from "./rcm/guards/claim-gate.validator";
-}
 const MODEL = "gemini-2.5-flash";
 
 type ComplianceValidation = {
