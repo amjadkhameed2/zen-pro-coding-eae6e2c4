@@ -297,7 +297,7 @@ for (const proc of procedures) {
 }
   
 await applyUniversalCmsRules(turso, sourceNote, procedures, corrections, blockingIssues, meta?.dosList?.[0]);
-  await verifyLcdNcdMedicalNecessity(turso, diagnoses, procedures, report, blockingIssues);
+await verifyLcdNcdMedicalNecessity(turso, diagnoses, procedures, report, blockingIssues);
 
   // 3. Populate RVUs from Turso `cpt_codes` (including any auto-added E/M line)
 if (report.rcm_summary?.rvu) {
