@@ -5,9 +5,11 @@ export interface TursoHttpClient {
 }
 
 export function createTursoHttpClient(): TursoHttpClient | null {
-  const rawUrl = process.env.TURSO_DATABASE_URL;
-  const authToken = process.env.TURSO_AUTH_TOKEN;
+  const env = (typeof import.meta !== "undefined" && (import.meta as any).env) || {};
+  const rawUrl = process.env.TURSO_DATABASE_URL || env.TURSO_DATABASE_URL || env.VITE_TURSO_DATABASE_URL;
+  const authToken = process.env.TURSO_AUTH_TOKEN || env.TURSO_AUTH_TOKEN || env.VITE_TURSO_AUTH_TOKEN;
   if (!rawUrl || !authToken) return null;
+
 
   const httpUrl = rawUrl.replace(/^libsql:\/\//i, "https://").replace(/\/$/, "") + "/v2/pipeline";
 
