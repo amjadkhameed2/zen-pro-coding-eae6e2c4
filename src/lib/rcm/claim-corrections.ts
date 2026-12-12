@@ -5,13 +5,13 @@
 //  3. In-office services that the note states as performed AND resulted/interpreted are added (93000, 83036-QW).
 // Every change is recorded in `claim_corrections` on the report and shown to the user. Nothing is silently dropped.
 import { scanMissedCharges } from "./missed-charges";
-import { claimLines } from "./claim-review";
+import { bilateralPair, claimLines } from "./claim-review";
 
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
 const s = (v: unknown) => (v == null ? "" : String(v).trim());
 
-export type ClaimCorrection = { kind: "lesion_count" | "repoint" | "auto_add"; code: string; message: string };
+export type ClaimCorrection = { kind: "lesion_count" | "repoint" | "auto_add" | "coverage_repoint"; code: string; message: string };
 export type ClaimCorrectionResult = {
   report: Rec;
   corrections: ClaimCorrection[];
@@ -152,6 +152,26 @@ function repoint(report: Rec, out: ClaimCorrection[], findings: ClaimCorrectionR
   return changed ? { ...report, procedures: next } : report;
 }
 
+/** A modifier-50 line must point at BOTH laterality diagnoses that are already on the claim (never adds a diagnosis). */
+function repointBilateral(report: Rec, out: ClaimCorrection[]): Rec {
+  const procs = (Array.isArray(report["procedures"]) ? report["procedures"] : []) as unknown[];
+  let changed = false;
+  const next = procs.map((p, i) => {
+    if (!isRec(p)) return p;
+    const line = claimLines(report).find((l) => l.index === i);
+    const pair = line ? bilateralPair(report, line) : null;
+    if (!line || !pair) return p;
+    const cur = (Array.isArray(line.pointers) ? (line.pointers as unknown[]).map(Number) : []).filter((n) => Number.isInteger(n) && n >= 1);
+    const missing = pair.filter((n) => !cur.includes(n));
+    if (!missing.length || cur.length + missing.length > 4) return p;
+    changed = true;
+    const dx = dxCodes(report);
+    out.push({ kind: "repoint", code: line.code, message: `${line.code} (modifier 50) now points to both laterality diagnoses ${pair.map((n) => dx[n - 1]).join(" and ")}.` });
+    return { ...p, dx_pointers: [...pair, ...cur.filter((n) => !pair.includes(n))].slice(0, 4) };
+  });
+  return changed ? { ...report, procedures: next } : report;
+}
+
 // ------------------------------------------------------------------ 3. add unambiguous missed services
 function addMissedServices(report: Rec, text: string, out: ClaimCorrection[], findings: ClaimCorrectionResult["findings"]): Rec {
   const lines = claimLines(report);
@@ -195,6 +215,7 @@ export function applyClaimCorrections(report: Rec, recordText: string): ClaimCor
   let r = fixLesionDestruction(report, recordText, corrections, findings);
   r = addMissedServices(r, recordText, corrections, findings);
   r = repoint(r, corrections, findings);
+  r = repointBilateral(r, corrections);
   if (corrections.length) r = { ...r, claim_corrections: corrections };
   for (const c of corrections) findings.push({ severity: "info", area: c.kind === "auto_add" ? "missed_charge" : "pointer", code: c.code, message: `Auto-corrected: ${c.message}`, suggestion: "Verify against the chart." });
   return { report: r, corrections, findings };
