@@ -88,4 +88,31 @@ Lesion-count correction handles actinic keratosis destruction only (not warts 17
 - `compliance.server.ts`: new warning when 59/XE/XS/XP/XU is on a line that no active NCCI edit on the claim requires.
 - `coding.functions.ts`: deterministic corrections now run BEFORE the verification block and the AI validation loop (on the de-identified text), and again after restore on the full text (idempotent).
 - `CodingReportPanel.tsx`: diagnosis pointers are rendered 1-based (CMS-1500 style). Old reports that contain a 0 are still shown 0-based. Before this fix the table displayed every pointer one diagnosis off (17000 looked linked to N40.0).
-thanks
+
+## v4: Medicare coverage check (LCD Billing & Coding Articles)
+
+1. Load the data once (and again after each CMS update), from the extracted Articles / LCDs / NCDs folders:
+   `node load-cms-coverage-to-turso.mjs "C:\cms-coverage"` (needs `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`).
+   It creates / replaces only the `cms_*` tables, keeps approved policies only (status A, no display_id), keeps ICD-10
+   covered and non-covered lists apart, and prints a diagnostics block at the end.
+2. Admin -> Integrations: set "Default state for Medicare coverage check" (e.g. NJ). The record's facility state
+   (`encounter.facility_state`, newly extracted) takes priority when it is present.
+3. For Medicare cases the engine looks up the Articles that list each billed CPT/HCPCS for the provider state's MAC on
+   the date of service and compares the diagnoses pointed to that line with the covered / non-covered ICD-10 lists.
+
+Behaviour:
+- Warning / query only, except ONE auto-fix: if a covered diagnosis is already documented and coded on the claim, that
+  line is re-pointed to it (listed under "Auto-corrected"). A diagnosis is never added.
+- Articles with several code groups: the CPT-group to ICD-group pairing is assumed from the group numbers. Those
+  findings say so and are never auto-fixed.
+- Only the latest version of each Article is loaded. A date of service before that version's effective date finds no
+  Article (older versions are not available in the "current" download).
+- LCD narrative requirements (frequency, age, failed conservative therapy, documentation) are not evaluated.
+- Other fixes in v4: `claim-corrections.ts` kind `coverage_repoint`; compliance findings carry area `coverage`.
+
+## v5 – ORTH-001A review (bilateral + validation cleanup)
+- Modifier-50 lines must point at BOTH laterality diagnoses (auto-fixed when both are already on the claim; never adds a dx).
+- Orphan diagnosis check (dx not linked to any line: info, warning if primary).
+- AI "verify POS" FAIL downgraded when POS is a valid CMS code and the record states it; stale FIX_REQUIRED no longer shown beside READY_TO_BILL.
+- Irrelevant "lacks E/M documentation" gap dropped for procedure-only claims (also from the score).
+- Test: src/test/bilateral.test.ts
