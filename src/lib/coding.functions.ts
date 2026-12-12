@@ -12,7 +12,17 @@ import { applyClaimCorrections } from "./rcm/claim-corrections";
 import { applyCoverageRepoints } from "./rcm/coverage";
 import { lookupMemory, memoryPromptHint, partsFromCase } from "./rcm/memory.server";
 import { getRules } from "./rcm/rules-store.server";
+import { createClient } from "@libsql/client";
+import { getGroundedIcdOptions } from "./rcm/guards/turso-grounding";
+import { runFinalClaimGate } from "./rcm/guards/claim-gate.validator";
 
+function getTursoClient() {
+  if (!process.env.TURSO_DATABASE_URL) return null;
+  return createClient({
+    url: process.env.TURSO_DATABASE_URL,
+    authToken: process.env.TURSO_AUTH_TOKEN,
+  });
+}
 const MODEL = "gemini-2.5-flash";
 
 type ComplianceValidation = {
@@ -317,7 +327,25 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     // rules. Required fixes are applied automatically and the corrected,
     // validated report is what gets saved.
     const dosTrue = (extractedJson as { encounter?: { date_of_service?: string | null } }).encounter?.date_of_service ?? caseRow?.date_of_service ?? null;
+    const fullText = usable.map((d) => d.ocr_text ?? "").join("\n\n");
     const ver = await buildVerification(report as unknown as Record<string, unknown>, dosTrue, caseRow?.payer ?? null, extractedJson);
+
+    const turso = getTursoClient();
+    let groundedIcdBlock = "";
+    if (turso) {
+      try {
+        const dxSeeds = ((report as { diagnoses?: Array<{ icd10_cm?: string }> }).diagnoses ?? [])
+          .map((d) => d.icd10_cm || "")
+          .filter(Boolean);
+        const validOptions = await getGroundedIcdOptions(turso, fullText, dxSeeds);
+        if (validOptions.length > 0) {
+          groundedIcdBlock =
+            "\n\nVERIFIED CMS FY2027 ICD-10-CM OPTIONS FROM DATABASE (Select ONLY from valid billable codes matching exact documentation specificity; NEVER invent codes or add complications like gangrene/obstruction unless documented):\n" +
+            validOptions.map((o) => `- ${o.code}: ${o.description}`).join("\n");
+        }
+      } catch { /* fallback safely */ }
+    }
+
     const cptSet = ((report as unknown as { procedures?: Array<{ cpt?: string | null; hcpcs?: string | null }> }).procedures ?? []).map((p) => (p.cpt || p.hcpcs || "").toUpperCase()).filter(Boolean);
     const fullMemory = await lookupMemory({ ...ctxParts, cptSet }, "full");
     const skipValidation = fullMemory.grade === "trusted" && ver.checks.summary.errors === 0;
@@ -325,7 +353,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
       rawFixed as unknown as Record<string, unknown>,
       aiText,
       caseRow?.payer ?? null,
-      ver.promptBlock,
+      ver.promptBlock + groundedIcdBlock,
       skipValidation,
     );
     const restoredReport = privacy.restore(validated.finalReport);
@@ -345,7 +373,13 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
       payer: caseRow?.payer ?? null, extracted: extractedJson, corrections: fix,
     });
     if (emFix.change) rcm_summary.em_auto_corrected = emFix.change;
-    const storedReport = { ...finalizeReport(finalReport as never, validation, rcm_summary.review, fullText), rcm_summary } as never;
+    let baseFinalReport = { ...finalizeReport(finalReport as never, validation, rcm_summary.review, fullText), rcm_summary } as Record<string, unknown>;
+    if (turso) {
+      baseFinalReport = await runFinalClaimGate(turso, fullText, baseFinalReport, {
+        dosList: dosTrue ? [dosTrue] : [],
+      });
+    }
+    const storedReport = baseFinalReport as never;
     const repFinal = finalReport as unknown as CodingReport;
     await privacy.persist();
 
