@@ -361,7 +361,6 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     const fixed = validated.fixed;
     // E/M level above what MDM/time supports is corrected downwards deterministically.
     // Deterministic text for the rule layer = the FULL transcription (nothing is sent to an AI from here).
-    const fullText = usable.map((d) => d.ocr_text ?? "").join("\n\n");
     const fix = applyClaimCorrections(restoredReport as never, fullText);
     const emFix = autoCorrectEm(fix.report as never, extractedJson, /medicare/i.test(caseRow?.payer ?? ""), fullText);
     const fc = await finalChecksWithCoverage(emFix.report as never, dosTrue, extractedJson, caseRow?.payer ?? null, fix);
