@@ -11,11 +11,11 @@ type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
 const s = (v: unknown) => (v == null ? "" : String(v).trim());
 
-export type ClaimCorrection = { kind: "lesion_count" | "repoint" | "auto_add" | "coverage_repoint"; code: string; message: string };
+export type ClaimCorrection = { kind: "lesion_count" | "modifier" | "primary" | "repoint" | "auto_add" | "coverage_repoint"; code: string; message: string };
 export type ClaimCorrectionResult = {
   report: Rec;
   corrections: ClaimCorrection[];
-  findings: Array<{ severity: "error" | "warning" | "info"; area: "pointer" | "missed_charge"; code?: string; message: string; suggestion?: string }>;
+  findings: Array<{ severity: "error" | "warning" | "info"; area: "pointer" | "missed_charge" | "modifier"; code?: string; message: string; suggestion?: string }>;
 };
 
 const DESC: Record<string, string> = {
@@ -172,6 +172,46 @@ function repointBilateral(report: Rec, out: ClaimCorrection[]): Rec {
   return changed ? { ...report, procedures: next } : report;
 }
 
+// ------------------------------------------------------------------ modifier 57 (decision for major surgery) and primary index
+const SURGERY_WORD = "(?:surgery|surgical|[a-z]{3,}ectomy|[a-z]{3,}plasty|[a-z]{3,}otomy|[a-z]{3,}ostomy|[a-z]{3,}pexy|[a-z]{3,}rrhaphy|resection|fusion|repair|bypass)";
+const DECISION = new RegExp(`(?:decision\\s+(?:is\\s+made\\s+)?(?:to|for)|decided\\s+(?:to|on)|makes?\\s+(?:the\\s+)?decision\\s+(?:to|for))[^.\\n]{0,80}?${SURGERY_WORD}`, "i");
+const SOON = /\b(tomorrow|today|tonight|same[- ]day|next[- ]day|following day|this (?:morning|afternoon|evening)|in the morning)\b/i;
+
+/** E/M that results in the decision for a major (90-day global) surgery the day before or day of it carries 57. Added only on explicit wording. */
+export function decisionForSurgery(text: string): { found: boolean; timed: boolean; quote: string } {
+  for (const sentence of text.split(/(?<=[.!?])\s+|\n+/)) {
+    if (DECISION.test(sentence)) return { found: true, timed: SOON.test(sentence), quote: sentence.trim().slice(0, 200) };
+  }
+  return { found: false, timed: false, quote: "" };
+}
+
+function addModifier57(report: Rec, text: string, out: ClaimCorrection[], findings: ClaimCorrectionResult["findings"]): Rec {
+  const d = decisionForSurgery(text);
+  if (!d.found) return report;
+  const procs = (Array.isArray(report["procedures"]) ? report["procedures"] : []) as unknown[];
+  const lines = claimLines(report);
+  const em = lines.find((l) => /^99(2(0[2-5]|1[1-5])|22[1-3]|23[1-3]|2[4-9]\d|30\d|4\d\d)$/.test(l.code));
+  if (!em || em.modifiers.some((m) => ["57", "25", "24"].includes(m))) return report;
+  if (!d.timed) {
+    findings.push({ severity: "warning", area: "modifier", code: em.code, message: `The note records a decision for surgery but not that the surgery is the day before or the day of; modifier 57 on ${em.code} could not be confirmed.`, suggestion: `Add 57 only if the surgery (90-day global) is the day of or the day after this visit. Evidence: "${d.quote}"` });
+    return report;
+  }
+  out.push({ kind: "modifier", code: em.code, message: `${em.code} now carries modifier 57: the note documents the decision for major surgery within a day ("${d.quote}").` });
+  return { ...report, procedures: procs.map((p, i) => i === em.index && isRec(p) ? { ...p, modifiers: [...(Array.isArray(p["modifiers"]) ? p["modifiers"] : []), { code: "57", rationale: "Decision for major surgery made at this visit (day before/day of a 90-day global procedure)" }] } : p) };
+}
+
+/** primary_diagnosis_index is 0-based. Models sometimes answer 1-based; an out-of-range value is reset to the first-listed diagnosis. */
+function normalizePrimary(report: Rec, out: ClaimCorrection[]): Rec {
+  const n = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).length;
+  if (!n) return report;
+  const cur = Number(report["primary_diagnosis_index"]);
+  // Only fix what is provably wrong: missing, or out of range (a 1-based answer such as 1 with a single diagnosis).
+  if (Number.isInteger(cur) && cur >= 0 && cur < n) return report;
+  const was = report["primary_diagnosis_index"];
+  if (was !== undefined && was !== null) out.push({ kind: "primary", code: "", message: `primary_diagnosis_index ${String(was)} normalised to 0 (first-listed diagnosis is the primary).` });
+  return { ...report, primary_diagnosis_index: 0 };
+}
+
 // ------------------------------------------------------------------ 3. add unambiguous missed services
 function addMissedServices(report: Rec, text: string, out: ClaimCorrection[], findings: ClaimCorrectionResult["findings"]): Rec {
   const lines = claimLines(report);
@@ -216,7 +256,9 @@ export function applyClaimCorrections(report: Rec, recordText: string): ClaimCor
   r = addMissedServices(r, recordText, corrections, findings);
   r = repoint(r, corrections, findings);
   r = repointBilateral(r, corrections);
+  r = addModifier57(r, recordText, corrections, findings);
+  r = normalizePrimary(r, corrections);
   if (corrections.length) r = { ...r, claim_corrections: corrections };
-  for (const c of corrections) findings.push({ severity: "info", area: c.kind === "auto_add" ? "missed_charge" : "pointer", code: c.code, message: `Auto-corrected: ${c.message}`, suggestion: "Verify against the chart." });
+  for (const c of corrections) findings.push({ severity: "info", area: c.kind === "auto_add" ? "missed_charge" : c.kind === "modifier" ? "modifier" : "pointer", code: c.code, message: `Auto-corrected: ${c.message}`, suggestion: "Verify against the chart." });
   return { report: r, corrections, findings };
 }

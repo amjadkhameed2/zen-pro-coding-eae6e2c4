@@ -7,7 +7,7 @@ import { writeAudit } from "./audit.functions";
 import { filterCodingReferences, formatCodingReferences } from "./code-references";
 import { addClinicalContext } from "./clinical-context";
 import { applyPrivacy, buildRcmSummary } from "./rcm/pipeline.server";
-import { autoCorrectEm, finalizeReport } from "./rcm/claim-review";
+import { autoCorrectEm, finalizeReport, stampDocumentedMdm } from "./rcm/claim-review";
 import { applyClaimCorrections } from "./rcm/claim-corrections";
 import { applyCoverageRepoints } from "./rcm/coverage";
 import { lookupMemory, memoryPromptHint, partsFromCase } from "./rcm/memory.server";
@@ -237,7 +237,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
         { role: "user", content: `MEDICAL RECORD:\n${aiText}` },
       ],
     }));
-    const extractedJson = privacy.restore(extractedDeid);
+    const extractedJson = stampDocumentedMdm(privacy.restore(extractedDeid), usable.map((d) => d.ocr_text ?? "").join("\n\n"));
 
     // Get next version.
     const { data: prevExtracted } = await context.supabase
@@ -335,7 +335,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     // Deterministic text for the rule layer = the FULL transcription (nothing is sent to an AI from here).
     const fullText = usable.map((d) => d.ocr_text ?? "").join("\n\n");
     const fix = applyClaimCorrections(restoredReport as never, fullText);
-    const emFix = autoCorrectEm(fix.report as never, extractedJson, /medicare/i.test(caseRow?.payer ?? ""));
+    const emFix = autoCorrectEm(fix.report as never, extractedJson, /medicare/i.test(caseRow?.payer ?? ""), fullText);
     const fc = await finalChecksWithCoverage(emFix.report as never, dosTrue, extractedJson, caseRow?.payer ?? null, fix);
     const finalReport = fc.finalReport as typeof restoredReport;
     const finalChecks = fc.finalChecks;
@@ -419,7 +419,7 @@ export const recodeFromChat = createServerFn({ method: "POST" })
     const docs = (docsRes.data ?? []).filter((d) => d.ocr_status === "done" && d.ocr_text);
     if (docs.length === 0) throw new Error("No transcribed documents available.");
     const combined = docs.map((d) => `=== ${d.filename} ===\n${d.filtered_text || d.ocr_text}`).join("\n\n").slice(0, 180_000);
-    const extracted = extRes.data?.[0]?.data ?? null;
+    const extracted = stampDocumentedMdm(extRes.data?.[0]?.data ?? null, docs.map((d) => d.ocr_text ?? "").join("\n\n"));
     const currentReport = repRes.data?.[0]?.report ?? null;
     const chatTranscript = (chatRes.data ?? [])
       .map((m) => `[${m.role.toUpperCase()}]: ${m.content}`)
@@ -473,7 +473,7 @@ ${aiText.slice(0, 80_000)}`,
     const fixed = validated.fixed;
     const fullText = docs.map((d) => d.ocr_text ?? "").join("\n\n");
     const fix = applyClaimCorrections(restoredReport as never, fullText);
-    const emFix = autoCorrectEm(fix.report as never, extracted, /medicare/i.test(casePayer ?? ""));
+    const emFix = autoCorrectEm(fix.report as never, extracted, /medicare/i.test(casePayer ?? ""), fullText);
     const fc = await finalChecksWithCoverage(emFix.report as never, dosTrue, extracted, casePayer, fix);
     const finalReport = fc.finalReport as typeof restoredReport;
     const ctxParts = partsFromCase({ payer: casePayer, dos: dosTrue, extracted });

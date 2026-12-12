@@ -10,7 +10,7 @@ type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
 const s = (v: unknown) => (v == null ? "" : String(v).trim());
 
-export type ReviewArea = "pointer" | "g2211" | "clia" | "ecg" | "global" | "missed_charge";
+export type ReviewArea = "modifier" | "em_level" | "pointer" | "g2211" | "clia" | "ecg" | "global" | "missed_charge";
 export type ReviewFinding = { severity: "error" | "warning" | "info"; area: ReviewArea; code?: string; message: string; suggestion?: string };
 export type ReviewVerdict = "READY_TO_BILL" | "FIX_FIRST";
 export type ClaimReview = { verdict: ReviewVerdict; reasons: string[]; findings: ReviewFinding[]; queries: PhysicianQuery[] };
@@ -260,7 +260,13 @@ export type ReviewInput = {
   extraFindings?: ReviewFinding[];
 };
 
-const BLOCKING_AREAS = new Set(["dx_guard", "pointer", "clia", "g2211", "ecg", "global", "missed_charge", "em_level", "excludes1", "context", "addon"]);
+const BLOCKING_AREAS = new Set(["dx_guard", "modifier", "pointer", "clia", "g2211", "ecg", "global", "missed_charge", "em_level", "excludes1", "context", "addon"]);
+
+function emHoldFindings(a: ReviewInput): ReviewFinding[] {
+  const h = emHeldByProviderStatement(a.report, a.extracted, a.recordText, isTraditionalMedicare(a.payer, a.recordText));
+  if (!h) return [];
+  return [{ severity: "warning", area: "em_level", code: h.code, message: `${h.code} was kept: the provider documents "${h.stated}" MDM, but the element count (problems/data/risk) only reaches ${h.computed}.`, suggestion: "Confirm the problem addressed qualifies as high (threat to life or bodily function) and the risk/data support it, or lower the level." }];
+}
 
 export function reviewClaim(a: ReviewInput): ClaimReview {
   const dx = (Array.isArray(a.report["diagnoses"]) ? a.report["diagnoses"] : []).filter(isRec).map((d) => s(d["icd10_cm"]).toUpperCase()).filter(Boolean);
@@ -270,6 +276,7 @@ export function reviewClaim(a: ReviewInput): ClaimReview {
   const findings: ReviewFinding[] = [
     ...checkPointers(a.report),
     ...checkDxCoverage(a.report),
+    ...emHoldFindings(a),
     ...checkG2211(a.report, a.payer, a.recordText, a.extracted),
     ...checkClia(a.report, a.recordText),
     ...checkEcg(a.report, a.recordText),
@@ -292,7 +299,38 @@ export function reviewClaim(a: ReviewInput): ClaimReview {
 }
 
 // ------------------------------------------------------------------ E/M auto-correction (downwards only)
-export function autoCorrectEm(report: Rec, extracted: unknown, medicare?: boolean): { report: Rec; change: { from: string; to: string; reason: string } | null } {
+const LEVEL_RANK: Record<string, number> = { straightforward: 0, low: 1, moderate: 2, high: 3 };
+/** MDM level the PROVIDER states in the note ("Medical decision making: high complexity"). */
+export function statedMdmLevel(text: string): string | null {
+  const m = /(?:medical decision[- ]making|\bMDM\b)[^.\n]{0,30}?\b(straightforward|low|moderate|high)\b/i.exec(text);
+  return m ? m[1]!.toLowerCase() : null;
+}
+/** Copy the provider-stated MDM level into extracted.mdm_inputs so every later rule layer can see it. */
+export function stampDocumentedMdm<T>(extracted: T, recordText: string): T {
+  const lvl = statedMdmLevel(recordText);
+  if (!lvl || !isRec(extracted)) return extracted;
+  const m = isRec(extracted["mdm_inputs"]) ? (extracted["mdm_inputs"] as Rec) : {};
+  return { ...extracted, mdm_inputs: { ...m, documented_level: lvl } } as T;
+}
+function codeLevel(code: string): string | null {
+  if (/^9922[1-3]$/.test(code)) return ["low", "moderate", "high"][Number(code[4]) - 1]!;
+  if (/^9923[1-3]$/.test(code)) return ["low", "moderate", "high"][Number(code[4]) - 1]!;
+  const o = /^992(0|1)([2-5])$/.exec(code);
+  return o ? ["straightforward", "low", "moderate", "high"][Number(o[2]) - 2]! : null;
+}
+/** True when the provider's own MDM statement supports the reported code but the element analysis is lower: a human decides, the engine must not downcode. */
+export function emHeldByProviderStatement(report: Rec, extracted: unknown, recordText: string, medicare?: boolean): { code: string; stated: string; computed: string } | null {
+  const r = computeReportEm(report, extracted, medicare);
+  if (!r || r.audit.status !== "upcoded") return null;
+  const mi = isRec(extracted) && isRec(extracted["mdm_inputs"]) ? (extracted["mdm_inputs"] as Rec) : {};
+  const stated = statedMdmLevel(recordText) ?? (typeof mi["documented_level"] === "string" ? (mi["documented_level"] as string) : null);
+  const lvl = codeLevel(r.reportedCode);
+  if (!stated || !lvl || LEVEL_RANK[stated]! < LEVEL_RANK[lvl]!) return null;
+  return { code: r.reportedCode, stated, computed: r.em.recommended.code };
+}
+
+export function autoCorrectEm(report: Rec, extracted: unknown, medicare?: boolean, recordText = ""): { report: Rec; change: { from: string; to: string; reason: string } | null } {
+  if (recordText && emHeldByProviderStatement(report, extracted, recordText, medicare)) return { report, change: null };
   const r = computeReportEm(report, extracted, medicare);
   if (!r || r.audit.status !== "upcoded") return { report, change: null };
   const to = r.em.recommended.code;

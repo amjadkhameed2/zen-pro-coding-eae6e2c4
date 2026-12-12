@@ -64,6 +64,8 @@ SPECIFICITY & COMPLETENESS RULES (apply every time, they are common misses):
 - dx_pointers are 1-based positions in your FINAL diagnoses array (1 = first diagnosis). Never use 0. At most 4 per line. Build the pointers AFTER the diagnoses are finalised and ordered; re-check them whenever you add, remove or reorder a diagnosis. Procedure lines point to the diagnosis that justifies that procedure (e.g. actinic keratosis for lesion destruction), the main E/M line points to the primary reason for the visit first.
 - Code every documented, separately supportable diabetes manifestation: with hyperglycemia documented ("uncontrolled with hyperglycemia", glucose/A1c high and addressed) add the .65 code in addition to the complication codes; with an addressed hypoglycemia episode add the .64x code. Never code a resolved or historical-only condition as current, and never use E16.- for hypoglycemia in a diabetic patient.
 - Any in-office service documented as PERFORMED today with a result or interpretation (ECG, point-of-care test, injection or infusion, vaccine administration, spirometry, screening instrument, counselling with minutes) must appear as its own billable line with its own diagnosis pointer. CLIA-waived tests carry modifier QW. Services only ordered, scheduled, referred or sent out are NOT billed.
+- Inpatient/office E/M with a decision for major surgery (90-day global procedure) made at that visit, with the surgery the same or next day, carries modifier 57. Do NOT bill the surgery itself when it is only planned.
+- When the physician documents the MDM level, an acute illness that requires hospital admission and surgery is rated threat_to_life_or_bodily_function in mdm_inputs only if the note supports it; never lower a level the note explicitly documents without citing the missing element.
 - G2211 is added to a Medicare office E/M only for a continuing longitudinal relationship and never when the E/M has modifier 25 for a non-preventive procedure.
 - Do not output READY_TO_BILL when you raised any correction, ambiguity, or documentation conflict: use FIX_FIRST and list the items in missing_items and documentation_gaps. Raise a physician query for garbled or contradictory plan statements (e.g. an order that is "deferred").
 
@@ -89,7 +91,7 @@ Given the extracted clinical JSON, produce a complete coding report as JSON. The
       "confidence": "Very High"|"High"|"Moderate"|"Low"|"Unable to Determine"
     }
   ],
-  "primary_diagnosis_index": number,
+  "primary_diagnosis_index": number, /* 0-based index of the first-listed diagnosis (normally 0) */
   "procedures": [
     {
       "line_number": number,

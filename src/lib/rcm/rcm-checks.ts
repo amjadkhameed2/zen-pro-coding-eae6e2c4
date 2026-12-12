@@ -44,6 +44,12 @@ export function computeReportEm(report: Rec, extracted: unknown, medicare?: bool
   return { em, audit: auditReportedEm(reportedCode, em), reportedCode, lineIndex };
 }
 
+const RANK: Record<string, number> = { straightforward: 0, low: 1, moderate: 2, high: 3 };
+function heldByStatement(code: string, stated: string): boolean {
+  const lvl = /^992[23][1-3]$/.test(code) ? ["low", "moderate", "high"][Number(code[4]) - 1] : /^992(0|1)[2-5]$/.test(code) ? ["straightforward", "low", "moderate", "high"][Number(code[4]) - 2] : null;
+  return !!lvl && RANK[stated]! >= RANK[lvl]!;
+}
+
 export function runRcmRules(args: {
   report: Rec;
   extracted?: unknown;
@@ -88,7 +94,11 @@ export function runRcmRules(args: {
     if (category) {
       em = computeEmLevel({ category, problems: mdm.problems ?? [], data: mdm.data ?? {}, risk: mdm.risk ?? {}, total_time_minutes: mdm.total_time_minutes ?? null, separately_reported_minutes: mdm.separately_reported_minutes ?? carveFromText, ...(args.medicare ? { medicare: true } : {}) });
       emAudit = auditReportedEm(reportedEm.code, em);
-      if (emAudit.status === "upcoded")
+      const docLevel = isRec(args.extracted) && isRec(args.extracted["mdm_inputs"]) ? s((args.extracted["mdm_inputs"] as Rec)["documented_level"]) : "";
+      const held = emAudit.status === "upcoded" && /^(moderate|high)$/.test(docLevel) && heldByStatement(reportedEm.code, docLevel);
+      if (held)
+        findings.push({ severity: "warning", area: "em_level", line: reportedEm.line, code: reportedEm.code, message: `${reportedEm.code}: the provider documents ${docLevel} MDM, but the element count reaches only ${em.recommended.code}. Level kept; verify the problem/risk rating.`, suggestion: "Confirm the problem addressed (threat to life or bodily function?) and the risk, or lower the level." });
+      else if (emAudit.status === "upcoded")
         findings.push({ severity: "error", area: "em_level", line: reportedEm.line, code: reportedEm.code, message: emAudit.message, suggestion: `Report ${em.recommended.code} unless documentation is amended.` });
       else if (emAudit.status === "undercoded")
         findings.push({ severity: "warning", area: "em_level", line: reportedEm.line, code: reportedEm.code, message: emAudit.message, suggestion: `Consider ${em.recommended.code}.` });
