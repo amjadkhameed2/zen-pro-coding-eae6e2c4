@@ -80,3 +80,12 @@ Fixes:
 Limits: relevance map covers AK destruction, ECG, A1c/glucose only; other procedures still need an LCD/Article
 coverage table (planned). Auto-add is limited to two services on purpose; everything else stays a query.
 Lesion-count correction handles actinic keratosis destruction only (not warts 17110/17111 or skin tags).
+
+## v3 fixes (found on the second live run)
+
+- `compliance.server.ts`: PFS status **X is no longer an error** (lab codes such as 83036 are paid under the CLFS). I = warning (use the Medicare replacement code), N = warning (non-covered, ABN/GY), X = info.
+  The false error had made the AI validation loop "remove" 83036 and add modifier 59 to 93000.
+- `compliance.server.ts`: new warning when 59/XE/XS/XP/XU is on a line that no active NCCI edit on the claim requires.
+- `coding.functions.ts`: deterministic corrections now run BEFORE the verification block and the AI validation loop (on the de-identified text), and again after restore on the full text (idempotent).
+- `CodingReportPanel.tsx`: diagnosis pointers are rendered 1-based (CMS-1500 style). Old reports that contain a 0 are still shown 0-based. Before this fix the table displayed every pointer one diagnosis off (17000 looked linked to N40.0).
+thanks
