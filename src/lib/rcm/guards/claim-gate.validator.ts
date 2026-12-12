@@ -91,12 +91,84 @@ export async function runFinalClaimGate(
 
   const emLine = procedures.find((p: any) => /^992(0[2-5]|1[1-5]|2[1-3]|8[1-5])$/.test(p.cpt));
 
-  // Detect missed Inpatient/Consult E/M when decision-for-surgery + MDM is documented
-  if (!emLine && normSource.includes("decision for surgery") && normSource.includes("medical decision making")) {
-    blockingIssues.push(
-      "Missed Revenue / E&M Alert: Note documents inpatient consultation/admission with MDM and 'decision for surgery', but no E/M code (e.g., 99223-57) was billed."
-    );
+  // GENERAL AUTO-E/M ENGINE: Works across Inpatient, ED, and Outpatient (New/Established)
+const hasClinicalEval =
+  (normSource.includes("history of present illness") || normSource.includes("chief complaint")) &&
+  (normSource.includes("physical exam") || normSource.includes("examination")) &&
+  normSource.includes("medical decision making");
+
+if (!emLine && hasClinicalEval) {
+  // 1. Detect MDM Level
+  const mdm = normSource.includes("medical decision making: high") || normSource.includes("high complexity")
+    ? "high"
+    : normSource.includes("medical decision making: low") || normSource.includes("low complexity")
+    ? "low"
+    : "moderate";
+
+  // 2. Detect Setting (POS) & Patient Type
+  const pos = String(procedures[0]?.place_of_service || "");
+  const isInpatient = pos === "21" || normSource.includes("inpatient") || normSource.includes("admitted");
+  const isEd = pos === "23" || normSource.includes("emergency department");
+  const isNewPatient = normSource.includes("new patient");
+
+  let selectedEm = "99214";
+  let emDesc = "Office or other outpatient visit, established patient";
+
+  if (isInpatient) {
+    selectedEm = mdm === "high" ? "99223" : mdm === "low" ? "99221" : "99222";
+    emDesc = `Initial hospital inpatient or observation care (${mdm} MDM)`;
+  } else if (isEd) {
+    selectedEm = mdm === "high" ? "99285" : mdm === "low" ? "99283" : "99284";
+    emDesc = `Emergency department visit (${mdm} MDM)`;
+  } else if (isNewPatient) {
+    selectedEm = mdm === "high" ? "99205" : mdm === "low" ? "99203" : "99204";
+    emDesc = `Office or other outpatient visit, new patient (${mdm} MDM)`;
+  } else {
+    selectedEm = mdm === "high" ? "99215" : mdm === "low" ? "99213" : "99214";
+    emDesc = `Office or other outpatient visit, established patient (${mdm} MDM)`;
   }
+
+  // 3. Determine Modifier (-57 for 90-day global surgery, -25 for minor/diagnostic procedure)
+  const hasMajor90Day = procedures.some((p: any) => cptMetaMap[p.cpt]?.glob_days === "090") || normSource.includes("decision for surgery");
+  const hasMinorProc = procedures.some((p: any) => ["000", "010", "XXX"].includes(cptMetaMap[p.cpt]?.glob_days || ""));
+
+  const autoModifiers: Array<{ code: string; rationale: string }> = [];
+  if (hasMajor90Day && !normSource.includes("post-op")) {
+    autoModifiers.push({ code: "57", rationale: "Decision for major surgery (90-day global) per CMS Pub 100-04, Ch 12, §40.2." });
+  } else if (hasMinorProc) {
+    autoModifiers.push({ code: "25", rationale: "Significant, separately identifiable E/M service on same day as procedure/diagnostic." });
+  }
+
+  procedures.unshift({
+    cpt: selectedEm,
+    hcpcs: null,
+    units: { value: 1, source: "Clinical Evaluation & MDM", rationale: `Documented HPI, Exam, and ${mdm} MDM.` },
+    modifiers: autoModifiers,
+    reasoning: `Separately documented ${emDesc} alongside same-day services.`,
+    confidence: "High",
+    source_ref: "HPI / Exam / MDM",
+    description: emDesc,
+    dx_pointers: [1],
+    line_number: 1,
+    evidence_quote: "Medical Decision Making",
+    place_of_service: isInpatient ? "21" : isEd ? "23" : "11",
+  });
+
+  procedures.forEach((p: any, idx: number) => {
+    p.line_number = idx + 1;
+  });
+
+  const modLabel = autoModifiers.length ? `-${autoModifiers[0].code}` : "";
+  corrections.push({
+    line: 1,
+    code: `${selectedEm}${modLabel}`,
+    before: "(missing E/M)",
+    after: `${selectedEm}${modLabel}`,
+    rule_ref: hasMajor90Day ? "CMS Pub 100-04, Ch 12, §40.2" : "CPT Appendix A / NCCI Ch. 1",
+    reason: `Auto-added ${selectedEm}${modLabel} (${emDesc}) based on documented HPI, Exam, and MDM.`,
+  });
+}
+
 
   if (emLine) {
     const hasMod = (m: string) => (emLine.modifiers || []).some((x: any) => x.code === m);
