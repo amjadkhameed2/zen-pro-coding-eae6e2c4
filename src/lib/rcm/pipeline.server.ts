@@ -1,5 +1,5 @@
 // Server-only: privacy + enrichment steps wrapped around the existing coding pipeline.
-import { reviewClaim, claimLines, type ClaimReview } from "./claim-review";
+import { reviewClaim, claimLines, isAnyEm, EM_GAP, type ClaimReview } from "./claim-review";
 import { lineHasSupportingDx, type ClaimCorrectionResult } from "./claim-corrections";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { deidentify, findResidualIdentifiers, reidentifyDeep, unshiftIsoDate, type VaultEntry } from "./deidentify";
@@ -72,7 +72,7 @@ export type RcmSummary = {
 export function buildRcmSummary(args: {
   report: Rec;
   recordText: string;
-  checks: { findings: Finding[]; lines: Array<{ line: number | null; code: string; units: number; modifiers: string[]; cms?: Record<string, string | number | null> | null }>; rcm?: { em: unknown; em_audit: unknown; rules_version: string } };
+  checks: { findings: Finding[]; lines: Array<{ line: number | null; code: string; units: number; modifiers: string[]; cms?: Record<string, string | number | null> | null }>; rcm?: { em: unknown; em_audit: unknown; rules_version: string }; coverage?: { checked: boolean; evaluated?: number; supported?: number } };
   pos?: string | null;
   memory: "trusted" | "cautionary" | "unknown";
   privacy: PrivacyCtx;
@@ -85,7 +85,8 @@ export function buildRcmSummary(args: {
   const r = args.report;
   const dx = (Array.isArray(r["diagnoses"]) ? r["diagnoses"] : []).filter(isRec);
   const procs = (Array.isArray(r["procedures"]) ? r["procedures"] : []).filter(isRec);
-  const gaps = (Array.isArray(r["documentation_gaps"]) ? r["documentation_gaps"] : []).filter(isRec) as DocGap[];
+  const noEm = !claimLines(r).some((l) => isAnyEm(l.code));
+  const gaps = (Array.isArray(r["documentation_gaps"]) ? r["documentation_gaps"] : []).filter(isRec).filter((g) => !(noEm && EM_GAP.test(`${str(g["area"])} ${str(g["description"])}`))) as DocGap[];
   const evidence = locateEvidence(args.recordText, [
     ...dx.map((d) => ({ code: str(d["icd10_cm"]), quote: str(d["evidence_quote"]) })),
     ...procs.map((p) => ({ code: str(p["cpt"] || p["hcpt"] || p["hcpcs"]), quote: str(p["evidence_quote"]) })),
@@ -95,6 +96,7 @@ export function buildRcmSummary(args: {
   const withDx = claimLines(r).filter((l) => lineHasSupportingDx(r, l)).length;
   const scores = computeScores({
     findings: [...args.checks.findings, ...review.findings], documentationGaps: gaps, procedureCount: procs.length, proceduresWithSupportingDx: withDx,
+    ...(args.checks.coverage?.checked && (args.checks.coverage.evaluated ?? 0) > 0 ? { lcdChecked: { checked: args.checks.coverage.evaluated ?? 0, covered: args.checks.coverage.supported ?? 0 } } : {}),
     unresolvedOcrFlags: args.ocrFlagsOpen, unverifiedEvidence: evidence.filter((e) => !e.verified).length, memory: args.memory,
   });
   const rvuLines = args.checks.lines.filter((l) => l.cms);
