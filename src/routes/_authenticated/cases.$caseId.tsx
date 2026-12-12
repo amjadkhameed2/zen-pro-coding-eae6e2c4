@@ -1,4 +1,4 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate, type ErrorComponentProps } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { deleteCase, getCase } from "@/lib/cases.functions";
@@ -25,6 +25,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { reportLovableError } from "@/lib/lovable-error-reporting";
 
 export const Route = createFileRoute("/_authenticated/cases/$caseId")({
   head: () => ({
@@ -38,8 +39,33 @@ export const Route = createFileRoute("/_authenticated/cases/$caseId")({
       { name: "robots", content: "noindex" },
     ],
   }),
+  errorComponent: CaseWorkspaceError,
   component: CaseWorkspace,
 });
+
+function CaseWorkspaceError({ error, reset }: ErrorComponentProps) {
+  useEffect(() => {
+    reportLovableError(error, { boundary: "case_workspace" });
+  }, [error]);
+
+  return (
+    <div className="min-h-screen bg-background">
+      <AppHeader />
+      <div className="mx-auto max-w-md px-6 py-16 text-center">
+        <h1 className="text-xl font-semibold">This case could not be displayed</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          The case is still saved. Try loading it again, or return to your case list.
+        </p>
+        <div className="mt-6 flex justify-center gap-2">
+          <Button onClick={reset}>Try again</Button>
+          <Link to="/cases">
+            <Button variant="outline">Back to cases</Button>
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function CaseWorkspace() {
   const { caseId } = Route.useParams();

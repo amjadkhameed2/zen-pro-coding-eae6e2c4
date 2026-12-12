@@ -4,27 +4,16 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { recordManualOutcome } from "@/lib/era.functions";
-
-/* eslint-disable @typescript-eslint/no-explicit-any */
-type Summary = {
-  scores: { coding_accuracy: { score: number; basis: string }; medical_necessity: { score: number; basis: string; verified: boolean }; documentation: { score: number; basis: string }; overall: number; label: string };
-  evidence: Array<{ code: string; quote: string; line: number | null; verified: boolean }>;
-  physician_queries: Array<{ topic: string; question: string; options: string[]; evidence?: string }>;
-  rvu: { items: Array<{ code: string; rvu: number | null; allowed: number | null; note?: string }>; total: number; conversionFactor: number } | null;
-  memory: "trusted" | "cautionary" | "unknown";
-  em: any;
-  em_audit: { status: string; message: string } | null;
-  privacy?: { vault_persisted: boolean; warnings: string[]; stats: Record<string, number> };
-  ocr_flags_open: number;
-  review?: { verdict: string; reasons: string[]; findings: Array<{ severity: string; area: string; code?: string; message: string; suggestion?: string }> };
-  em_auto_corrected?: { from: string; to: string; reason: string } | null;
-  corrections?: Array<{ kind: string; code: string; message: string }>;
-};
+import { parseRcmSummary } from "@/lib/rcm-summary-parser";
 
 const tone = (n: number) => (n >= 90 ? "text-green-600" : n >= 70 ? "text-amber-600" : "text-red-600");
 
 export function RcmSummaryPanel({ report, caseId }: { report: unknown; caseId: string }) {
-  const s = (report as { rcm_summary?: Summary } | null)?.rcm_summary;
+  const reportRecord =
+    report !== null && typeof report === "object" && !Array.isArray(report)
+      ? (report as Record<string, unknown>)
+      : null;
+  const s = parseRcmSummary(reportRecord?.["rcm_summary"]);
   const outcomeFn = useServerFn(recordManualOutcome);
   const outcome = useMutation({
     mutationFn: (o: "paid" | "denied_coding" | "denied_admin") => outcomeFn({ data: { caseId, outcome: o } }),
@@ -45,7 +34,7 @@ export function RcmSummaryPanel({ report, caseId }: { report: unknown; caseId: s
       <div className="grid gap-2 sm:grid-cols-3">
         {([["Coding accuracy", scores.coding_accuracy], ["Medical necessity", scores.medical_necessity], ["Documentation", scores.documentation]] as const).map(([t, v]) => (
           <div key={t} className="rounded-md border p-2">
-            <div className="text-xs text-muted-foreground">{t}{t === "Medical necessity" && !(v as any).verified ? " (LCD not verified)" : ""}</div>
+            <div className="text-xs text-muted-foreground">{t}{t === "Medical necessity" && !("verified" in v && v.verified) ? " (LCD not verified)" : ""}</div>
             <div className={`text-lg font-semibold ${tone(v.score)}`}>{v.score}</div>
             <div className="text-[11px] text-muted-foreground">{v.basis}</div>
           </div>
