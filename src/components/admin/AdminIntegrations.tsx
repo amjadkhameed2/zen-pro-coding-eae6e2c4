@@ -412,12 +412,14 @@ function TursoSettings() {
   const [url, setUrl] = useState<string | null>(null);
   const [token, setToken] = useState("");
   const [model, setModel] = useState<string | null>(null);
+  const [covState, setCovState] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<Awaited<
     ReturnType<typeof testTursoConnection>
   > | null>(null);
 
   const urlValue = url ?? cfg?.turso_database_url ?? "";
   const modelValue = model ?? cfg?.gemini_model ?? "";
+  const covStateValue = covState ?? cfg?.coverage_default_state ?? "";
 
   const save = useMutation({
     mutationFn: (clearToken?: boolean) =>
@@ -427,6 +429,7 @@ function TursoSettings() {
           turso_auth_token: token || undefined,
           clear_turso_token: clearToken,
           gemini_model: modelValue,
+          coverage_default_state: covStateValue,
         },
       }),
     onSuccess: () => {
@@ -499,6 +502,17 @@ function TursoSettings() {
               onChange={(e) => setModel(e.target.value)}
               placeholder="gemini-2.5-flash"
             />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="c-state">Default state for Medicare coverage check (2 letters)</Label>
+            <Input
+              id="c-state"
+              value={covStateValue}
+              maxLength={2}
+              onChange={(e) => setCovState(e.target.value.toUpperCase())}
+              placeholder="NJ"
+            />
+            <p className="text-xs text-muted-foreground">Used to pick the MAC when the record does not show the facility state.</p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
