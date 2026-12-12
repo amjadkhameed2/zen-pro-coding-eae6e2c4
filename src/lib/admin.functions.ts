@@ -134,6 +134,7 @@ const CONFIG_KEYS = {
   turso_database_url: false,
   turso_auth_token: true,
   gemini_model: false,
+  coverage_default_state: false,
 } as const;
 
 export const getIntegrationConfig = createServerFn({ method: "POST" })
@@ -148,6 +149,7 @@ export const getIntegrationConfig = createServerFn({ method: "POST" })
       turso_database_url: map.get("turso_database_url") ?? "",
       turso_token_set: !!map.get("turso_auth_token"),
       gemini_model: map.get("gemini_model") ?? "",
+      coverage_default_state: map.get("coverage_default_state") ?? "",
       env_turso_url: !!process.env["TURSO_DATABASE_URL"],
       env_turso_token: !!process.env["TURSO_AUTH_TOKEN"],
     };
@@ -162,6 +164,7 @@ export const saveIntegrationConfig = createServerFn({ method: "POST" })
         turso_auth_token: z.string().trim().max(2000).optional(), // empty/undefined = keep existing
         clear_turso_token: z.boolean().optional(),
         gemini_model: z.string().trim().max(80).optional(),
+        coverage_default_state: z.string().trim().max(2).optional(),
       })
       .parse(d),
   )
@@ -192,6 +195,7 @@ export const saveIntegrationConfig = createServerFn({ method: "POST" })
     if (data.clear_turso_token) push("turso_auth_token", null);
     else if (data.turso_auth_token) push("turso_auth_token", data.turso_auth_token);
     if (data.gemini_model !== undefined) push("gemini_model", data.gemini_model || null);
+    if (data.coverage_default_state !== undefined) push("coverage_default_state", data.coverage_default_state ? data.coverage_default_state.toUpperCase() : null);
     if (rows.length > 0) {
       const { error } = await tbl(context.supabase, "system_config").upsert(rows);
       if (error) throw new Error(error.message);
