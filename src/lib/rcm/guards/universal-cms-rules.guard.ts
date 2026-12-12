@@ -20,7 +20,7 @@ export async function applyUniversalCmsRules(
     if (!code) continue;
     const units = Number(proc.units?.value ?? 1);
 
-    // 1. UNIVERSAL HCPCS TERMINATION & AUTO-REPLACEMENT (via `hcpcs_codes`)
+    // 1. UNIVERSAL HCPCS TERMINATION & FUZZY-INGREDIENT AUTO-REPLACEMENT (via `hcpcs_codes`)
     if (proc.hcpcs) {
       try {
         const hRes = await turso.execute({
@@ -31,16 +31,23 @@ export async function applyUniversalCmsRules(
           const row = hRes.rows[0];
           const termDate = String(row.term_date || "").trim();
           if (termDate && termDate < dosCompact) {
+            const longDesc = String(row.long_description || "");
+            const shortDesc = String(row.short_description || "");
+            // Match by drug root (e.g. "Injection, vancomycin%") so "hcl" vs "hydrochloride" never fails
+            const drugPrefix = longDesc.split(/\s+/).slice(0, 2).join(" ");
+
             const activeMatch = await turso.execute({
               sql: `SELECT hcpcs, long_description FROM hcpcs_codes 
-                    WHERE (long_description = ? OR short_description = ?) 
-                      AND (term_date IS NULL OR term_date = '' OR term_date >= ?) 
+                    WHERE (long_description = ? OR short_description = ? OR (LENGTH(?) >= 12 AND long_description LIKE ?))
+                      AND (term_date IS NULL OR term_date = '' OR term_date >= ?)
+                    ORDER BY hcpcs DESC
                     LIMIT 1`,
-              args: [String(row.long_description || ""), String(row.short_description || ""), dosCompact],
+              args: [longDesc, shortDesc, drugPrefix, `${drugPrefix}%`, dosCompact],
             });
             if ((activeMatch.rows ?? []).length > 0) {
               const oldHcpcs = proc.hcpcs;
               proc.hcpcs = String(activeMatch.rows[0].hcpcs);
+              if (proc.cpt === oldHcpcs) proc.cpt = proc.hcpcs;
               proc.description = String(activeMatch.rows[0].long_description || proc.description);
               corrections.push({
                 line: proc.line_number,
@@ -51,7 +58,7 @@ export async function applyUniversalCmsRules(
                 reason: `Auto-replaced terminated HCPCS ${oldHcpcs} (ended ${termDate}) with active code ${proc.hcpcs}.`,
               });
             } else {
-              blockingIssues.push(`Terminated HCPCS ${proc.hcpcs} (ended ${termDate}) has no active exact match.`);
+              blockingIssues.push(`Terminated HCPCS ${proc.hcpcs} (ended ${termDate}) has no active match in CMS HCPCS file.`);
             }
           }
         }
@@ -61,7 +68,7 @@ export async function applyUniversalCmsRules(
     }
 
     // 2. UNIVERSAL CPT STATUS & DESCRIPTION-DRIVEN TIME/ROUTE RULES (via `cpt_codes`)
-    if (proc.cpt) {
+    if (proc.cpt && !proc.hcpcs) {
       try {
         const cRes = await turso.execute({
           sql: `SELECT hcpcs, description, status_code, glob_days FROM cpt_codes WHERE hcpcs = ? AND (mod IS NULL OR mod = '') LIMIT 1`,
@@ -72,12 +79,11 @@ export async function applyUniversalCmsRules(
           const status = String(cRow.status_code || "").trim();
           const officialDesc = String(cRow.description || "").toLowerCase();
 
-          // A. Deleted / Invalid Medicare Status Check
           if (status === "D" || status === "I") {
             blockingIssues.push(`CPT ${proc.cpt} has CMS status '${status}' (Deleted/Invalid for Medicare).`);
           }
 
-          // B. Dynamic Duration Parser (minutes or start/stop clock time)
+          // Dynamic Duration Parser (minutes or start/stop clock time)
           const quoteLower = String(proc.evidence_quote || "").toLowerCase();
           const minMatch = quoteLower.match(/\b(\d+)\s*minutes?\b/);
           const timeRangeMatch = quoteLower.match(/(\d{1,2}):(\d{2})\s*(?:am|pm)?\s*to\s*(\d{1,2}):(\d{2})\s*(?:am|pm)?/i);
@@ -89,10 +95,23 @@ export async function applyUniversalCmsRules(
             if (endMins > startMins) documentedMins = endMins - startMins;
           }
 
-          // C. General IV Push -> IV Infusion Upgrade (>15 mins documented, separated by Chemo vs Therapeutic)
+          // General IV Push -> IV Infusion Upgrade (>15 mins documented)
           const isPushCode = officialDesc.includes("iv push") || officialDesc.includes("intravenous push");
-          if (isPushCode && (documentedMins > 15 || normSource.includes("infused intravenously"))) {
-            const isSequential = officialDesc.includes("each additional") || officialDesc.includes("addl");
+          if (isPushCode && (documentedMins > 15 || quoteLower.includes("infused intravenously"))) {
+            // Check if claim already has an initial therapeutic/chemo infusion (e.g., 96365)
+            const claimAlreadyHasInitialInfusion = procedures.some(
+              (other: any) =>
+                other !== proc &&
+                String(other.description || "").toLowerCase().includes("infusion") &&
+                String(other.description || "").toLowerCase().includes("initial") &&
+                !String(other.description || "").toLowerCase().includes("hydration")
+            );
+
+            const isSequential =
+              officialDesc.includes("each additional") ||
+              officialDesc.includes("addl") ||
+              claimAlreadyHasInitialInfusion;
+
             const isChemo = officialDesc.includes("chemo");
             const chemoFilter = isChemo
               ? "AND LOWER(description) LIKE '%chemo%'"
@@ -118,13 +137,13 @@ export async function applyUniversalCmsRules(
                 code: proc.cpt,
                 before: oldCpt,
                 after: proc.cpt,
-                rule_ref: "CPT Drug Administration Time Rule (>15 min = Infusion)",
-                reason: `Upgraded IV push ${oldCpt} to IV infusion ${proc.cpt} (${documentedMins || ">15"} mins documented).`,
+                rule_ref: "CPT Drug Administration Hierarchy (>15 min = Infusion)",
+                reason: `Upgraded IV push ${oldCpt} to ${isSequential ? "sequential" : "initial"} IV infusion ${proc.cpt} (${documentedMins || ">15"} mins documented).`,
               });
             }
           }
 
-          // D. Dynamic Hydration Minimum Time Check (>30 mins required for standalone/sequential hydration)
+          // Dynamic Hydration Minimum Time Check (>30 mins required)
           if (officialDesc.includes("hydration") && documentedMins > 0 && documentedMins <= 30) {
             blockingIssues.push(
               `CPT ${proc.cpt} (${cRow.description}): Documented hydration is ${documentedMins} mins; CPT requires 31+ minutes to bill hydration.`
