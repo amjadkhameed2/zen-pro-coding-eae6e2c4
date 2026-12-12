@@ -122,3 +122,6 @@ Behaviour:
 - If the provider documents the MDM level (e.g. "Medical decision making: high complexity") and the element count is lower, the level is NOT auto-downcoded and the AI validation loop no longer sees an error; a warning asks a human to verify.
 - primary_diagnosis_index out of range (1-based answer) is reset to 0.
 - Test: src/test/surgDecision.test.ts
+
+## v7 – De-id gate fix
+- Gate no longer flags its own tokens (e.g. "Member ID: HEALTHPLAN_ID_01") or placeholders (None/Unknown/N/A). Real unredacted IDs still block.
