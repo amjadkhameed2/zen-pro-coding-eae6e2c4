@@ -1,5 +1,6 @@
 // src/lib/rcm/guards/claim-gate.validator.ts
 import { getCptMetadataFromTurso } from "./turso-grounding";
+import { applyUniversalCmsRules } from "./universal-cms-rules.guard";
 
 function normalizeText(str: string): string {
   return str.toLowerCase().replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
@@ -293,6 +294,7 @@ for (const proc of procedures) {
     }
   }
 }
+await applyUniversalCmsRules(turso, sourceNote, procedures, corrections, blockingIssues, meta?.dosList?.[0]);
 
   // 3. Populate RVUs from Turso `cpt_codes` (including any auto-added E/M line)
 if (report.rcm_summary?.rvu) {
