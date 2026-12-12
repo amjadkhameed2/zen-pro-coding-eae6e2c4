@@ -116,3 +116,9 @@ Behaviour:
 - AI "verify POS" FAIL downgraded when POS is a valid CMS code and the record states it; stale FIX_REQUIRED no longer shown beside READY_TO_BILL.
 - Irrelevant "lacks E/M documentation" gap dropped for procedure-only claims (also from the score).
 - Test: src/test/bilateral.test.ts
+
+## v6 – SURG-001A review (modifier 57, provider-stated MDM)
+- E/M with an explicit "decision for surgery" + same/next-day timing gets modifier 57 (no timing -> warning only).
+- If the provider documents the MDM level (e.g. "Medical decision making: high complexity") and the element count is lower, the level is NOT auto-downcoded and the AI validation loop no longer sees an error; a warning asks a human to verify.
+- primary_diagnosis_index out of range (1-based answer) is reset to 0.
+- Test: src/test/surgDecision.test.ts
