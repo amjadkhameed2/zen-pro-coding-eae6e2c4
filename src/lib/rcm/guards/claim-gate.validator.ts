@@ -28,7 +28,7 @@ export async function runFinalClaimGate(
   const corrections = report.rcm_summary?.corrections || [];
   const blockingIssues: string[] = [];
 
-  // 1. Validate ICD-10 Existence & Exact Substring Evidence
+  // 1. Validate ICD-10 Existence, Official CMS Description Specificity & Verbatim Evidence
   let unverifiedCount = 0;
   for (const dx of diagnoses) {
     try {
@@ -37,14 +37,42 @@ export async function runFinalClaimGate(
         args: [dx.icd10_cm],
       });
       if (dbCheck.rows.length === 0) {
-        blockingIssues.push(`Invalid ICD-10 code ${dx.icd10_cm}: Does not exist in CMS ICD-10-CM table.`);
-      } else if (Number(dbCheck.rows[0].is_billable) === 0) {
-        blockingIssues.push(`Non-billable header ICD-10 code ${dx.icd10_cm}: Requires higher specificity.`);
+        blockingIssues.push(`Invalid ICD-10 code ${dx.icd10_cm}: Does not exist in CMS FY2027 ICD-10-CM table.`);
+      } else {
+        const isBillable = Number(dbCheck.rows[0].is_billable);
+        const officialDesc = String(dbCheck.rows[0].long_description || "");
+        const officialLower = officialDesc.toLowerCase();
+
+        // Overwrite any hallucinated AI description with the official CMS description
+        dx.icd10_description = officialDesc;
+
+        if (isBillable === 0) {
+          blockingIssues.push(`Non-billable header ICD-10 code ${dx.icd10_cm}: Requires higher specificity.`);
+        }
+
+        // Specificity contradiction check (e.g., K35.32 says "with perforation...gangrene" when note says "without perforation or gangrene")
+        const criticalComplications = ["perforation", "gangrene", "abscess", "obstruction", "rupture"];
+        for (const comp of criticalComplications) {
+          const codeRequiresComp =
+            officialLower.includes(comp) && !officialLower.includes(`without ${comp}`) && !officialLower.includes(`or ${comp}`);
+          const noteDeniesComp =
+            normSource.includes(`without ${comp}`) ||
+            normSource.includes(`without evidence of`) && normSource.includes(comp) ||
+            normSource.includes(`no ${comp}`) ||
+            normSource.includes(`or ${comp}`) && normSource.includes("without");
+
+          if (codeRequiresComp && (noteDeniesComp || !normSource.includes(comp))) {
+            blockingIssues.push(
+              `Specificity mismatch on ${dx.icd10_cm} ("${officialDesc}"): Clinical note does NOT support "${comp}". Select the non-complicated code instead.`
+            );
+          }
+        }
       }
     } catch {
       // Safe fallback
     }
 
+    // Verbatim evidence check
     const normQuote = normalizeText(dx.evidence_quote || "");
     if (!normQuote || !normSource.includes(normQuote)) {
       dx.evidence_verified = false;
@@ -55,20 +83,26 @@ export async function runFinalClaimGate(
     }
   }
 
-  // 2. Fetch Turso CPT Metadata (glob_days, work_rvu) for General Modifier Rules
+  // 2. Fetch Turso CPT Metadata (glob_days, work_rvu) for General Modifier & Missing E/M Rules
   const cptList = procedures.map((p: any) => p.cpt).filter(Boolean);
   const cptMetaMap = await getCptMetadataFromTurso(turso, cptList);
 
   const emLine = procedures.find((p: any) => /^992(0[2-5]|1[1-5]|2[1-3]|8[1-5])$/.test(p.cpt));
+
+  // Detect missed Inpatient/Consult E/M when decision-for-surgery + MDM is documented
+  if (!emLine && normSource.includes("decision for surgery") && normSource.includes("medical decision making")) {
+    blockingIssues.push(
+      "Missed Revenue / E&M Alert: Note documents inpatient consultation/admission with MDM and 'decision for surgery', but no E/M code (e.g., 99223-57) was billed."
+    );
+  }
+
   if (emLine) {
     const hasMod = (m: string) => (emLine.modifiers || []).some((x: any) => x.code === m);
     emLine.modifiers = emLine.modifiers || [];
 
-    // Modifier -57: 90-day global major surgery or explicit decision-for-surgery
     const hasMajor90DaySurgery = procedures.some(
       (p: any) => p.cpt !== emLine.cpt && cptMetaMap[p.cpt]?.glob_days === "090"
     );
-
     const isDecisionForSurgery =
       normSource.includes("decision to proceed") ||
       normSource.includes("decision for surgery") ||
@@ -89,7 +123,6 @@ export async function runFinalClaimGate(
       });
     }
 
-    // Modifier -25: Same-day minor/diagnostic procedure (000, 010, XXX)
     const hasSameDayMinorOrDiag = procedures.some((p: any) => {
       if (p.cpt === emLine.cpt) return false;
       const g = cptMetaMap[p.cpt]?.glob_days;
@@ -126,7 +159,7 @@ export async function runFinalClaimGate(
     report.rcm_summary.rvu.total = Number(totalWorkRvu.toFixed(2));
   }
 
-  // 4. Sanitize Diagnosis Pointers (Strict 1..diagnoses.length bounds)
+  // 4. Sanitize Diagnosis Pointers
   const maxDx = diagnoses.length;
   for (const proc of procedures) {
     proc.dx_pointers = (proc.dx_pointers || []).filter(
