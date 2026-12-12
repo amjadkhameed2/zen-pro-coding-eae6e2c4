@@ -63,11 +63,45 @@ export async function runFinalClaimGate(
             normSource.includes(`no ${comp}`) ||
             normSource.includes(`or ${comp}`) && normSource.includes("without");
 
-          if (codeRequiresComp && (noteDeniesComp || !normSource.includes(comp))) {
+                 if (codeRequiresComp && (noteDeniesComp || !normSource.includes(comp))) {
+          // GENERAL AUTO-HEAL: Look up the valid non-complicated sibling code in Turso (e.g., K35.32 -> K35.30, K42.1 -> K42.9)
+          const rootPrefix = String(dx.icd10_cm).slice(0, 3);
+          const siblings = await turso.execute({
+            sql: `SELECT code, long_description FROM icd10_codes WHERE code LIKE ? AND is_billable = 1 ORDER BY code ASC`,
+            args: [`${rootPrefix}%`],
+          });
+
+          const safeSibling = (siblings.rows ?? []).find((row: any) => {
+            const sDesc = String(row.long_description || "").toLowerCase();
+            // Must NOT require any denied/missing complication, and should prefer "without" or base condition
+            const hasDeniedComp = criticalComplications.some(
+              (c) => sDesc.includes(c) && !sDesc.includes(`without ${c}`) && !sDesc.includes(`or ${c}`) && !normSource.includes(c)
+            );
+            // Match key anatomical/clinical words from the original description (e.g., "localized peritonitis" or "umbilical hernia")
+            const basePhrase = officialLower.split(/\bwith\b/)[0].trim();
+            return !hasDeniedComp && basePhrase.length > 4 && sDesc.includes(basePhrase);
+          });
+
+          if (safeSibling) {
+            const oldCode = dx.icd10_cm;
+            dx.icd10_cm = String(safeSibling.code);
+            dx.icd10_description = String(safeSibling.long_description);
+            corrections.push({
+              line: 1,
+              code: dx.icd10_cm,
+              before: oldCode,
+              after: dx.icd10_cm,
+              rule_ref: "ICD-10-CM Specificity Rule",
+              reason: `Auto-corrected over-specific ${oldCode} to ${dx.icd10_cm} ("${dx.icd10_description}") to match clinical documentation.`,
+            });
+            break; // Fixed this diagnosis autonomously!
+          } else {
             blockingIssues.push(
-              `Specificity mismatch on ${dx.icd10_cm} ("${officialDesc}"): Clinical note does NOT support "${comp}". Select the non-complicated code instead.`
+              `Specificity mismatch on ${dx.icd10_cm} ("${officialDesc}"): Clinical note does NOT support "${comp}".`
             );
           }
+        }
+
         }
       }
     } catch {
