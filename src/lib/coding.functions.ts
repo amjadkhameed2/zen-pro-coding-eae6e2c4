@@ -12,16 +12,11 @@ import { applyClaimCorrections } from "./rcm/claim-corrections";
 import { applyCoverageRepoints } from "./rcm/coverage";
 import { lookupMemory, memoryPromptHint, partsFromCase } from "./rcm/memory.server";
 import { getRules } from "./rcm/rules-store.server";
-import { createClient } from "@libsql/client";
-import { getGroundedIcdOptions } from "./rcm/guards/turso-grounding";
+import { createTursoHttpClient, getGroundedIcdOptions } from "./rcm/guards/turso-grounding";
 import { runFinalClaimGate } from "./rcm/guards/claim-gate.validator";
 
 function getTursoClient() {
-  if (!process.env.TURSO_DATABASE_URL) return null;
-  return createClient({
-    url: process.env.TURSO_DATABASE_URL,
-    authToken: process.env.TURSO_AUTH_TOKEN,
-  });
+  return createTursoHttpClient();
 }
 const MODEL = "gemini-2.5-flash";
 
