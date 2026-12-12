@@ -9,6 +9,7 @@ import { addClinicalContext } from "./clinical-context";
 import { applyPrivacy, buildRcmSummary } from "./rcm/pipeline.server";
 import { autoCorrectEm, finalizeReport } from "./rcm/claim-review";
 import { applyClaimCorrections } from "./rcm/claim-corrections";
+import { applyCoverageRepoints } from "./rcm/coverage";
 import { lookupMemory, memoryPromptHint, partsFromCase } from "./rcm/memory.server";
 import { getRules } from "./rcm/rules-store.server";
 
@@ -57,6 +58,30 @@ async function openOcrFlags(caseId: string): Promise<number> {
 
 type Verification = { checks: import("./compliance.server").ComplianceResult; promptBlock: string };
 
+// Final deterministic checks. Medicare coverage (LCD Articles) may re-point a line to a covered diagnosis that is
+// ALREADY on the claim (the only coverage auto-fix; nothing is ever added). Everything else stays a warning/query.
+async function finalChecksWithCoverage(
+  report: Record<string, unknown>,
+  dos: string | null,
+  extracted: unknown,
+  payer: string | null,
+  fix: { corrections: Array<{ kind: string; code: string; message: string }> },
+) {
+  const { runComplianceChecks } = await import("./compliance.server");
+  const checks = await runComplianceChecks({ report: report as never, dateOfService: dos, extracted, payer });
+  const cov = applyCoverageRepoints(report, checks.findings.filter((f) => f.area === "coverage") as never);
+  if (cov.applied.length === 0) return { finalReport: report, finalChecks: checks };
+  const keep = new Set<unknown>(cov.remaining);
+  checks.findings = checks.findings.filter((f) => f.area !== "coverage" || keep.has(f));
+  for (const msg of cov.applied) {
+    fix.corrections.push({ kind: "coverage_repoint", code: msg.split(":")[0] ?? "", message: msg });
+    checks.findings.push({ severity: "info", area: "coverage", code: msg.split(":")[0] ?? "", message: `Auto-corrected: ${msg}`, suggestion: "Verify against the chart." });
+  }
+  if (checks.coverage) checks.coverage.supported = (checks.coverage.supported ?? 0) + cov.applied.length;
+  checks.summary = { errors: checks.findings.filter((f) => f.severity === "error").length, warnings: checks.findings.filter((f) => f.severity === "warning").length };
+  return { finalReport: cov.report, finalChecks: checks };
+}
+
 // Zero-AI-cost verification: CMS tables (Turso), NLM code lookups, and up to two
 // cached Jina searches (cms.gov / aapc.com) for payer/LCD context. Every part is
 // best-effort so a missing Turso/Jina setup never breaks coding.
@@ -67,7 +92,7 @@ async function buildVerification(
   extracted: unknown,
 ): Promise<Verification> {
   const { runComplianceChecks, formatFindingsForPrompt } = await import("./compliance.server");
-  const checks = await runComplianceChecks({ report: report as never, dateOfService, extracted });
+  const checks = await runComplianceChecks({ report: report as never, dateOfService, extracted, payer });
   let guidelines = "";
   try {
     const { jinaSearch } = await import("./jina.server");
@@ -98,10 +123,11 @@ async function saveChecks(
   finalReport: Record<string, unknown>,
   dos: string | null,
   extracted: unknown,
+  payer: string | null = null,
 ) {
   try {
     const { runComplianceChecks } = await import("./compliance.server");
-    const checks = await runComplianceChecks({ report: finalReport as never, dateOfService: dos, extracted });
+    const checks = await runComplianceChecks({ report: finalReport as never, dateOfService: dos, extracted, payer });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (supabase as any).from("compliance_checks").insert({
       case_id: caseId, user_id: userId, report_version: reportVersion,
@@ -310,15 +336,16 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     const fullText = usable.map((d) => d.ocr_text ?? "").join("\n\n");
     const fix = applyClaimCorrections(restoredReport as never, fullText);
     const emFix = autoCorrectEm(fix.report as never, extractedJson, /medicare/i.test(caseRow?.payer ?? ""));
-    const finalReport = emFix.report as typeof restoredReport;
-    const finalChecks = await (await import("./compliance.server")).runComplianceChecks({ report: finalReport as never, dateOfService: dosTrue, extracted: extractedJson });
+    const fc = await finalChecksWithCoverage(emFix.report as never, dosTrue, extractedJson, caseRow?.payer ?? null, fix);
+    const finalReport = fc.finalReport as typeof restoredReport;
+    const finalChecks = fc.finalChecks;
     const rcm_summary = buildRcmSummary({
       report: finalReport, recordText: fullText, checks: finalChecks as never,
       pos: ctxParts.pos, memory: fullMemory.grade, privacy, ocrFlagsOpen: await openOcrFlags(data.caseId),
       payer: caseRow?.payer ?? null, extracted: extractedJson, corrections: fix,
     });
     if (emFix.change) rcm_summary.em_auto_corrected = emFix.change;
-    const storedReport = { ...finalizeReport(finalReport as never, validation, rcm_summary.review), rcm_summary } as never;
+    const storedReport = { ...finalizeReport(finalReport as never, validation, rcm_summary.review, fullText), rcm_summary } as never;
     const repFinal = finalReport as unknown as CodingReport;
     await privacy.persist();
 
@@ -342,7 +369,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     });
     if (repErr) throw new Error(repErr.message);
 
-    await saveChecks(context.supabase, context.userId, data.caseId, nextRepVersion, finalReport, dosTrue, extractedJson);
+    await saveChecks(context.supabase, context.userId, data.caseId, nextRepVersion, finalReport, dosTrue, extractedJson, caseRow?.payer ?? null);
     await context.supabase.from("cases").update({ status: "coded" }).eq("id", data.caseId);
     await writeAudit(context.supabase, context.userId, "report.generated", "case", data.caseId, {
       reportVersion: nextRepVersion,
@@ -447,14 +474,15 @@ ${aiText.slice(0, 80_000)}`,
     const fullText = docs.map((d) => d.ocr_text ?? "").join("\n\n");
     const fix = applyClaimCorrections(restoredReport as never, fullText);
     const emFix = autoCorrectEm(fix.report as never, extracted, /medicare/i.test(casePayer ?? ""));
-    const finalReport = emFix.report as typeof restoredReport;
+    const fc = await finalChecksWithCoverage(emFix.report as never, dosTrue, extracted, casePayer, fix);
+    const finalReport = fc.finalReport as typeof restoredReport;
     const ctxParts = partsFromCase({ payer: casePayer, dos: dosTrue, extracted });
     const cptSet = ((finalReport as unknown as { procedures?: Array<{ cpt?: string | null; hcpcs?: string | null }> }).procedures ?? []).map((p) => (p.cpt || p.hcpcs || "").toUpperCase()).filter(Boolean);
     const fullMemory = await lookupMemory({ ...ctxParts, cptSet }, "full");
-    const finalChecks = await (await import("./compliance.server")).runComplianceChecks({ report: finalReport as never, dateOfService: dosTrue, extracted });
+    const finalChecks = fc.finalChecks;
     const rcm_summary = buildRcmSummary({ report: finalReport, recordText: fullText, checks: finalChecks as never, pos: ctxParts.pos, memory: fullMemory.grade, privacy, ocrFlagsOpen: 0, payer: casePayer, extracted, corrections: fix });
     if (emFix.change) rcm_summary.em_auto_corrected = emFix.change;
-    const storedReport = { ...finalizeReport(finalReport as never, validation, rcm_summary.review), rcm_summary } as never;
+    const storedReport = { ...finalizeReport(finalReport as never, validation, rcm_summary.review, fullText), rcm_summary } as never;
     await privacy.persist();
     const repFinal = finalReport as unknown as CodingReport;
 
@@ -470,7 +498,7 @@ ${aiText.slice(0, 80_000)}`,
       validation: (repFinal.validation ?? null) as never,
     });
     if (repErr) throw new Error(repErr.message);
-    await saveChecks(context.supabase, context.userId, data.caseId, nextVersion, finalReport, dosTrue, extracted);
+    await saveChecks(context.supabase, context.userId, data.caseId, nextVersion, finalReport, dosTrue, extracted, casePayer);
     await context.supabase.from("cases").update({ status: "coded" }).eq("id", data.caseId);
     await writeAudit(context.supabase, context.userId, "report.recoded_from_chat", "case", data.caseId, {
       reportVersion: nextVersion,
