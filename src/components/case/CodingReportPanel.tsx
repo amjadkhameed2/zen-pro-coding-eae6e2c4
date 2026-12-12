@@ -265,6 +265,8 @@ export function CodingReportPanel({
     window.requestAnimationFrame(() => window.print());
   };
 
+  // Claim-form pointers are 1-based. Reports made before that rule may be 0-based (they contain a 0).
+  const ptrBase = procedures.some((p) => (p.dx_pointers ?? []).includes(0)) ? 0 : 1;
   const maxPtrs = Math.min(7, Math.max(1, ...procedures.map(p => (p.dx_pointers ?? []).length || 1)));
   const dxCols = Array.from({ length: maxPtrs }, (_, i) => i);
 
@@ -458,7 +460,7 @@ export function CodingReportPanel({
                       </td>
                       {dxCols.map((idx) => {
                         const dxIdx = (p.dx_pointers ?? [])[idx];
-                        const dx = dxIdx != null ? diagnoses[dxIdx] : null;
+                        const dx = dxIdx != null ? diagnoses[dxIdx - ptrBase] : null;
                         return (
                           <td key={idx} className="px-2 py-2 text-center align-top">
                             {dx ? (
