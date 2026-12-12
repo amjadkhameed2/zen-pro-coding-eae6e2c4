@@ -31,7 +31,6 @@ export async function applyUniversalCmsRules(
           const row = hRes.rows[0];
           const termDate = String(row.term_date || "").trim();
           if (termDate && termDate < dosCompact) {
-            // Search Turso for an ACTIVE code with the exact same description
             const activeMatch = await turso.execute({
               sql: `SELECT hcpcs, long_description FROM hcpcs_codes 
                     WHERE (long_description = ? OR short_description = ?) 
@@ -56,7 +55,9 @@ export async function applyUniversalCmsRules(
             }
           }
         }
-      } catch { /* safe fallback */ }
+      } catch {
+        // Safe fallback
+      }
     }
 
     // 2. UNIVERSAL CPT STATUS & DESCRIPTION-DRIVEN TIME/ROUTE RULES (via `cpt_codes`)
@@ -76,44 +77,63 @@ export async function applyUniversalCmsRules(
             blockingIssues.push(`CPT ${proc.cpt} has CMS status '${status}' (Deleted/Invalid for Medicare).`);
           }
 
-          // B. Dynamic Route/Time Check: Description says "intravenous push" (<=15m) vs Note documents >15m infusion
+          // B. Dynamic Duration Parser (minutes or start/stop clock time)
           const quoteLower = String(proc.evidence_quote || "").toLowerCase();
           const minMatch = quoteLower.match(/\b(\d+)\s*minutes?\b/);
-          const documentedMins = minMatch ? parseInt(minMatch[1], 10) : 0;
+          const timeRangeMatch = quoteLower.match(/(\d{1,2}):(\d{2})\s*(?:am|pm)?\s*to\s*(\d{1,2}):(\d{2})\s*(?:am|pm)?/i);
+          let documentedMins = minMatch ? parseInt(minMatch[1], 10) : 0;
 
-          if (officialDesc.includes("intravenous push") && (documentedMins > 15 || normSource.includes("infused intravenously"))) {
-            const isSequential = officialDesc.includes("each additional");
-            const targetPattern = isSequential
-              ? "%intravenous infusion%each additional sequential%"
-              : "%intravenous infusion%initial, up to 1 hour%";
+          if (!documentedMins && timeRangeMatch) {
+            const startMins = parseInt(timeRangeMatch[1], 10) * 60 + parseInt(timeRangeMatch[2], 10);
+            const endMins = parseInt(timeRangeMatch[3], 10) * 60 + parseInt(timeRangeMatch[4], 10);
+            if (endMins > startMins) documentedMins = endMins - startMins;
+          }
+
+          // C. General IV Push -> IV Infusion Upgrade (>15 mins documented, separated by Chemo vs Therapeutic)
+          const isPushCode = officialDesc.includes("iv push") || officialDesc.includes("intravenous push");
+          if (isPushCode && (documentedMins > 15 || normSource.includes("infused intravenously"))) {
+            const isSequential = officialDesc.includes("each additional") || officialDesc.includes("addl");
+            const isChemo = officialDesc.includes("chemo");
+            const chemoFilter = isChemo
+              ? "AND LOWER(description) LIKE '%chemo%'"
+              : "AND LOWER(description) NOT LIKE '%chemo%'";
+            const targetPattern = isSequential ? "%iv infusion%sequential%" : "%iv infusion%initial%";
+            const altPattern = isSequential ? "%intravenous infusion%sequential%" : "%intravenous infusion%initial%";
 
             const infMatch = await turso.execute({
-              sql: `SELECT hcpcs, description FROM cpt_codes WHERE LOWER(description) LIKE ? AND (mod IS NULL OR mod = '') LIMIT 1`,
-              args: [targetPattern],
+              sql: `SELECT hcpcs, description FROM cpt_codes 
+                    WHERE (LOWER(description) LIKE ? OR LOWER(description) LIKE ?) 
+                      ${chemoFilter} 
+                      AND (mod IS NULL OR mod = '') 
+                    LIMIT 1`,
+              args: [targetPattern, altPattern],
             });
             if ((infMatch.rows ?? []).length > 0) {
               const oldCpt = proc.cpt;
               proc.cpt = String(infMatch.rows[0].hcpcs);
               proc.description = String(infMatch.rows[0].description);
+              proc.modifiers = (proc.modifiers || []).filter((m: any) => m.code !== "XU");
               corrections.push({
                 line: proc.line_number,
                 code: proc.cpt,
                 before: oldCpt,
                 after: proc.cpt,
                 rule_ref: "CPT Drug Administration Time Rule (>15 min = Infusion)",
-                reason: `Upgraded IV push ${oldCpt} to IV infusion ${proc.cpt} based on documented infusion duration.`,
+                reason: `Upgraded IV push ${oldCpt} to IV infusion ${proc.cpt} (${documentedMins || ">15"} mins documented).`,
               });
             }
           }
 
-          // C. Dynamic Hydration Minimum Time Check (>30 mins required for standalone/sequential hydration)
+          // D. Dynamic Hydration Minimum Time Check (>30 mins required for standalone/sequential hydration)
           if (officialDesc.includes("hydration") && documentedMins > 0 && documentedMins <= 30) {
             blockingIssues.push(
               `CPT ${proc.cpt} (${cRow.description}): Documented hydration is ${documentedMins} mins; CPT requires 31+ minutes to bill hydration.`
             );
           }
         }
-      } catch { /* safe fallback */ }
+      } catch {
+        // Safe fallback
+      }
     }
 
     // 3. UNIVERSAL MUE UNIT LIMIT CHECK (via `ncci_mue_limits`)
@@ -131,7 +151,9 @@ export async function applyUniversalCmsRules(
           );
         }
       }
-    } catch { /* safe fallback */ }
+    } catch {
+      // Safe fallback
+    }
   }
 
   // 4. UNIVERSAL NCCI PTP PAIRWISE BUNDLING CHECK (via `ncci_ptp_edits`)
@@ -157,12 +179,18 @@ export async function applyUniversalCmsRules(
           );
 
           if (modInd === "0") {
-            blockingIssues.push(`NCCI PTP Conflict (Indicator 0): ${col2Code} is permanently bundled into ${ptpRes.rows[0].column_1} and cannot be unbundled.`);
+            blockingIssues.push(
+              `NCCI PTP Conflict (Indicator 0): ${col2Code} is permanently bundled into ${ptpRes.rows[0].column_1} and cannot be unbundled.`
+            );
           } else if (modInd === "1" && !hasUnbundleMod) {
-            blockingIssues.push(`NCCI PTP Conflict (Indicator 1): ${col2Code} bundles into ${ptpRes.rows[0].column_1}; requires distinct modifier (59/XE/XS/XP/XU/25) if clinically distinct.`);
+            blockingIssues.push(
+              `NCCI PTP Conflict (Indicator 1): ${col2Code} bundles into ${ptpRes.rows[0].column_1}; requires distinct modifier (59/XE/XS/XP/XU/25) if clinically distinct.`
+            );
           }
         }
-      } catch { /* safe fallback */ }
+      } catch {
+        // Safe fallback
+      }
     }
   }
 }
