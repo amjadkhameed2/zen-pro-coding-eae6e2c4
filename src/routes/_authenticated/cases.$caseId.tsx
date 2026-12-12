@@ -1,7 +1,7 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { getCase } from "@/lib/cases.functions";
+import { deleteCase, getCase } from "@/lib/cases.functions";
 import { AppHeader } from "@/components/AppHeader";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { DocumentsPanel } from "@/components/case/DocumentsPanel";
@@ -12,9 +12,19 @@ import { ChatPanel } from "@/components/case/ChatPanel";
 import { EraReviewPanel } from "@/components/case/EraReviewPanel";
 import type { Demographics, Insurance, EncounterMeta, Conflict } from "@/lib/reportValidation";
 import { Badge } from "@/components/ui/badge";
-import { ArrowLeft, FileText, FileCheck2, ShieldAlert, Sparkles, MessageSquare, Loader2 } from "lucide-react";
+import {
+  ArrowLeft,
+  FileText,
+  FileCheck2,
+  ShieldAlert,
+  Sparkles,
+  MessageSquare,
+  Loader2,
+  Trash2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/cases/$caseId")({
   head: () => ({
@@ -34,7 +44,10 @@ export const Route = createFileRoute("/_authenticated/cases/$caseId")({
 function CaseWorkspace() {
   const { caseId } = Route.useParams();
   const { isAdmin } = Route.useRouteContext();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const getFn = useServerFn(getCase);
+  const deleteFn = useServerFn(deleteCase);
   const [showExtracted, setShowExtracted] = useState(false);
   useEffect(() => {
     const read = () => setShowExtracted(localStorage.getItem("zc:show-extracted") === "1");
@@ -58,6 +71,16 @@ function CaseWorkspace() {
     },
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: () => deleteFn({ data: { caseId } }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["cases"] });
+      toast.success("Case deleted");
+      await navigate({ to: "/cases" });
+    },
+    onError: (deleteError: Error) => toast.error(deleteError.message),
+  });
+
   const isProcessing = data?.caseRow.status === "processing"
     || (data?.documents ?? []).some((d) => d.ocr_status === "processing");
 
@@ -67,6 +90,24 @@ function CaseWorkspace() {
       <div className="mx-auto max-w-6xl px-6 py-6">
         <div className="no-print mb-4 flex items-center gap-3">
           <Link to="/cases"><Button variant="ghost" size="sm"><ArrowLeft className="mr-1 h-4 w-4" />Back</Button></Link>
+          <Button
+            variant="destructive"
+            size="sm"
+            className="ml-auto"
+            disabled={deleteMutation.isPending}
+            onClick={() => {
+              if (confirm("Permanently delete this case and all its associated records?")) {
+                deleteMutation.mutate();
+              }
+            }}
+          >
+            {deleteMutation.isPending ? (
+              <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+            ) : (
+              <Trash2 className="mr-1 h-4 w-4" />
+            )}
+            Delete case
+          </Button>
         </div>
         {isLoading || !data ? (
           error ? (

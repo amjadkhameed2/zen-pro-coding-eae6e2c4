@@ -134,6 +134,28 @@ export const deleteCase = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => z.object({ caseId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
+    const { data: caseRow, error: caseLookupError } = await context.supabase
+      .from("cases")
+      .select("id")
+      .eq("id", data.caseId)
+      .maybeSingle();
+    if (caseLookupError) throw new Error(caseLookupError.message);
+    if (!caseRow) throw new Error("Case not found or you do not have permission to delete it.");
+
+    const { data: documents, error: documentsError } = await context.supabase
+      .from("case_documents")
+      .select("storage_path")
+      .eq("case_id", data.caseId);
+    if (documentsError) throw new Error(documentsError.message);
+
+    const paths = (documents ?? []).map((document) => document.storage_path).filter(Boolean);
+    for (let i = 0; i < paths.length; i += 100) {
+      const { error: storageError } = await context.supabase.storage
+        .from("case-documents")
+        .remove(paths.slice(i, i + 100));
+      if (storageError) throw new Error(`Could not delete case documents: ${storageError.message}`);
+    }
+
     const { error } = await context.supabase.from("cases").delete().eq("id", data.caseId);
     if (error) throw new Error(error.message);
     await writeAudit(context.supabase, context.userId, "case.deleted", "case", data.caseId, null);
