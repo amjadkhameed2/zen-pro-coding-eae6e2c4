@@ -14,11 +14,13 @@ const str = (v: unknown) => (v == null ? "" : String(v).trim());
 
 export type ComplianceFinding = {
   severity: "error" | "warning" | "info";
-  area: "cpt" | "modifier" | "ncci" | "mue" | "hcpcs" | "icd10" | "rxnorm" | "excludes1" | "addon" | "em_level" | "context" | "dx_guard" | "pointer" | "g2211" | "clia" | "ecg" | "global" | "missed_charge";
+  area: "cpt" | "modifier" | "ncci" | "mue" | "hcpcs" | "icd10" | "rxnorm" | "excludes1" | "addon" | "em_level" | "context" | "dx_guard" | "pointer" | "g2211" | "clia" | "ecg" | "global" | "missed_charge" | "coverage";
   line?: number | null;
   code?: string;
   message: string;
   suggestion?: string;
+  /** coverage findings may carry a safe auto-fix (point the line to a covered diagnosis already on the claim) */
+  fix?: { kind: "repoint"; line: number | null; code: string; dx: string };
 };
 
 export type ComplianceResult = {
@@ -38,6 +40,7 @@ export type ComplianceResult = {
   summary: { errors: number; warnings: number };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   rcm?: { em: any; em_audit: any; rules_version: string };
+  coverage?: { checked: boolean; reason?: string; state?: string; contractors?: string[]; articles?: number; evaluated?: number; supported?: number };
   checked_at: string;
 };
 
@@ -57,6 +60,17 @@ const X_MODS = new Set(["59", "XE", "XS", "XP", "XU"]);
 // NCCI-associated modifiers that legitimately satisfy a modifier-indicator-1 edit (E/M + procedure uses 25/24/57 etc.).
 const NCCI_ASSOC_MODS = new Set(["24", "25", "27", "57", "58", "78", "79", "91", "59", "XE", "XS", "XP", "XU", "LT", "RT", "LC", "LD", "LM", "RC", "RI", "FA", "TA", "E1", "E2", "E3", "E4", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9"]);
 
+async function resolveCoverageState(extracted: unknown): Promise<string | null> {
+  const enc = (extracted as { encounter?: { facility_state?: string | null } } | null)?.encounter;
+  const fromNote = (enc?.facility_state ?? "").toString().trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(fromNote)) return fromNote;
+  try {
+    const { getConfig } = await import("./config.server");
+    const d = ((await getConfig("coverage_default_state")) ?? "").trim().toUpperCase();
+    return /^[A-Z]{2}$/.test(d) ? d : null;
+  } catch { return null; }
+}
+
 function placeholders(n: number) {
   return Array(n).fill("?").join(",");
 }
@@ -65,6 +79,9 @@ export async function runComplianceChecks(opts: {
   report: Report;
   dateOfService?: string | null;
   extracted?: unknown;
+  payer?: string | null;
+  /** provider/service-location state (2 letters) used to pick the MAC for the LCD/Article coverage check */
+  state?: string | null;
 }): Promise<ComplianceResult> {
   const findings: ComplianceFinding[] = [];
   const dos =
@@ -293,6 +310,21 @@ export async function runComplianceChecks(opts: {
           });
         }
       }
+
+      // 3b. Medicare coverage: LCD Billing & Coding Articles for the provider's state (MAC). Advisory only.
+      try {
+        if (/medicare/i.test(opts.payer ?? "")) {
+          const state = (opts.state || (await resolveCoverageState(opts.extracted)) || "").toUpperCase();
+          if (!dos) result.coverage = { checked: false, reason: "no date of service" };
+          else if (!/^[A-Z]{2}$/.test(state)) result.coverage = { checked: false, reason: "provider state not known (set a default state in Admin -> Integrations, or the note must show the facility state)" };
+          else {
+            const { runCoverageCheck } = await import("./coverage.server");
+            const cov = await runCoverageCheck(turso as never, { report: opts.report as never, dos, state });
+            result.coverage = { checked: cov.checked, ...(cov.reason ? { reason: cov.reason } : {}), state, ...(cov.contractors ? { contractors: cov.contractors } : {}), ...(cov.articles != null ? { articles: cov.articles } : {}), ...(cov.evaluated != null ? { evaluated: cov.evaluated } : {}), ...(cov.supported != null ? { supported: cov.supported } : {}) };
+            for (const f of cov.findings) findings.push({ severity: f.severity, area: "coverage", line: f.line, code: f.code, message: f.message, ...(f.suggestion ? { suggestion: f.suggestion } : {}), ...(f.fix ? { fix: f.fix } : {}) });
+          }
+        }
+      } catch { /* best-effort: coverage tables may not be loaded yet */ }
 
       // 4. HCPCS II status & coverage
       const hcpcsCodes = codes.filter((c) => /^[A-V]\d{4}$/.test(c));
