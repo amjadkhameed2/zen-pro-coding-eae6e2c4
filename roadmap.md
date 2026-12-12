@@ -14,3 +14,6 @@
 - [ ] Apply `db-upgrades/0004_rcm_hybrid_upgrade.sql`, set `PHI_VAULT_KEY`, upload real rule packs.
 - [ ] Apply the five requested SQL migration files in the exact user-specified order; blocked by an existing `app_role` type in file 1.
 - [ ] Review the uploaded ZenPro upgrade notes and ZIP, implement requested AI-coding improvements, and commit changes for repository sync.
+- [ ] Add insurance selection before document uploads, with Medicare state selection and commercial payer choices.
+- [ ] Add secure case deletion with confirmation and verify related records are removed safely.
+- [ ] Commit completed changes so the connected GitHub sync can carry them to the repository.
