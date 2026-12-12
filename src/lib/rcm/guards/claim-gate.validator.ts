@@ -1,5 +1,5 @@
 // src/lib/rcm/guards/claim-gate.validator.ts
-import { getCptMetadataFromTurso, type TursoHttpClient } from "./turso-grounding";
+import { getCptMetadataFromTurso } from "./turso-grounding";
 
 function normalizeText(str: string): string {
   return str.toLowerCase().replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
@@ -16,8 +16,10 @@ export function computeExactAge(dobIso: string, dosIso: string): number | null {
 }
 
 export async function runFinalClaimGate(
-  turso: TursoHttpClient,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  turso: any,
   sourceNote: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   rawReport: any,
   meta?: { dob?: string; dosList?: string[] }
 ) {
