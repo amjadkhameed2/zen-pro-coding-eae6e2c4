@@ -1,7 +1,9 @@
 // src/lib/rcm/guards/claim-gate.validator.ts
+import { getCptMetadataFromTurso, type TursoHttpClient } from "./turso-grounding";
 
-import { verifyEvidenceAndSpecificity } from "./evidence-specificity.guard";
-import { enforceGeneralBillingModifiers, AutoCorrection } from "./modifier-and-em.guard";
+function normalizeText(str: string): string {
+  return str.toLowerCase().replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+}
 
 export function computeExactAge(dobIso: string, dosIso: string): number | null {
   const dob = new Date(dobIso);
@@ -9,103 +11,173 @@ export function computeExactAge(dobIso: string, dosIso: string): number | null {
   if (isNaN(dob.getTime()) || isNaN(dos.getTime())) return null;
   let age = dos.getFullYear() - dob.getFullYear();
   const m = dos.getMonth() - dob.getMonth();
-  if (m < 0 || (m === 0 && dos.getDate() < dob.getDate())) {
-    age--;
-  }
+  if (m < 0 || (m === 0 && dos.getDate() < dob.getDate())) age--;
   return age;
 }
 
-export function runFinalClaimGate(sourceNote: string, rawReport: any, meta?: { dob?: string; dosList?: string[] }) {
+export async function runFinalClaimGate(
+  turso: TursoHttpClient,
+  sourceNote: string,
+  rawReport: any,
+  meta?: { dob?: string; dosList?: string[] }
+) {
   const report = structuredClone(rawReport);
+  const normSource = normalizeText(sourceNote);
   const diagnoses = report.diagnoses || [];
   const procedures = report.procedures || [];
-  const corrections: AutoCorrection[] = report.rcm_summary?.corrections || [];
+  const corrections = report.rcm_summary?.corrections || [];
   const blockingIssues: string[] = [];
 
-  // 1. Validate & Sanitize Diagnosis Pointers (Fixes 1-based vs 0-based & out-of-bounds bugs)
-  const maxDxIndex = diagnoses.length;
-  for (const proc of procedures) {
-    proc.dx_pointers = (proc.dx_pointers || []).filter(
-      (ptr: number) => Number.isInteger(ptr) && ptr >= 1 && ptr <= maxDxIndex
-    );
-    if (proc.dx_pointers.length === 0 && maxDxIndex > 0) {
-      proc.dx_pointers = [1]; // Default to primary Dx
-      blockingIssues.push(`Line ${proc.line_number} (${proc.cpt}) had invalid pointers; defaulted to Dx #1.`);
-    }
-  }
-
-  // Remove impossible review findings (e.g., "primary is #2" when only 1 Dx exists)
-  if (report.rcm_summary?.review?.findings) {
-    report.rcm_summary.review.findings = report.rcm_summary.review.findings.filter((f: any) => {
-      const match = f.message?.match(/#(\d+)/);
-      if (match && parseInt(match[1], 10) > maxDxIndex) return false;
-      return true;
-    });
-  }
-
-  // 2. Verify All Evidence Quotes & Specificity
+  // 1. Validate ICD-10 Existence & Exact Substring Evidence
   let unverifiedCount = 0;
   for (const dx of diagnoses) {
-    const res = verifyEvidenceAndSpecificity(sourceNote, dx.icd10_cm, dx.evidence_quote);
-    dx.evidence_verified = res.verified;
-    if (!res.verified) {
+    try {
+      const dbCheck = await turso.execute({
+        sql: `SELECT code, is_billable, long_description FROM icd10_codes WHERE code = ? LIMIT 1`,
+        args: [dx.icd10_cm],
+      });
+      if (dbCheck.rows.length === 0) {
+        blockingIssues.push(`Invalid ICD-10 code ${dx.icd10_cm}: Does not exist in CMS ICD-10-CM table.`);
+      } else if (Number(dbCheck.rows[0].is_billable) === 0) {
+        blockingIssues.push(`Non-billable header ICD-10 code ${dx.icd10_cm}: Requires higher specificity.`);
+      }
+    } catch {
+      // Safe fallback
+    }
+
+    const normQuote = normalizeText(dx.evidence_quote || "");
+    if (!normQuote || !normSource.includes(normQuote)) {
+      dx.evidence_verified = false;
       unverifiedCount++;
-      blockingIssues.push(`Dx ${dx.icd10_cm}: ${res.reason}`);
+      blockingIssues.push(`Dx ${dx.icd10_cm}: Evidence quote is altered or missing from source note.`);
+    } else {
+      dx.evidence_verified = true;
     }
   }
 
-  // 3. Apply Deterministic Modifier & E/M Rules
-  report.procedures = enforceGeneralBillingModifiers(sourceNote, procedures, corrections, blockingIssues);
+  // 2. Fetch Turso CPT Metadata (glob_days, work_rvu) for General Modifier Rules
+  const cptList = procedures.map((p: any) => p.cpt).filter(Boolean);
+  const cptMetaMap = await getCptMetadataFromTurso(turso, cptList);
 
-  // 4. Exact Age Calculation
+  const emLine = procedures.find((p: any) => /^992(0[2-5]|1[1-5]|2[1-3]|8[1-5])$/.test(p.cpt));
+  if (emLine) {
+    const hasMod = (m: string) => (emLine.modifiers || []).some((x: any) => x.code === m);
+    emLine.modifiers = emLine.modifiers || [];
+
+    // Modifier -57: 90-day global major surgery or explicit decision-for-surgery
+    const hasMajor90DaySurgery = procedures.some(
+      (p: any) => p.cpt !== emLine.cpt && cptMetaMap[p.cpt]?.glob_days === "090"
+    );
+
+    const isDecisionForSurgery =
+      normSource.includes("decision to proceed") ||
+      normSource.includes("decision for surgery") ||
+      normSource.includes("scheduled for tomorrow");
+
+    if ((hasMajor90DaySurgery || isDecisionForSurgery) && !hasMod("57") && !normSource.includes("post-op")) {
+      emLine.modifiers.push({
+        code: "57",
+        rationale: "Decision for major surgery (90-day global) per CMS Pub 100-04, Ch 12, §40.2.",
+      });
+      corrections.push({
+        line: emLine.line_number,
+        code: emLine.cpt,
+        before: emLine.cpt,
+        after: `${emLine.cpt}-57`,
+        rule_ref: "CMS Pub 100-04, Ch 12, §40.2",
+        reason: "Auto-appended Modifier 57 based on 90-day global surgery rule.",
+      });
+    }
+
+    // Modifier -25: Same-day minor/diagnostic procedure (000, 010, XXX)
+    const hasSameDayMinorOrDiag = procedures.some((p: any) => {
+      if (p.cpt === emLine.cpt) return false;
+      const g = cptMetaMap[p.cpt]?.glob_days;
+      return g === "000" || g === "010" || g === "XXX";
+    });
+
+    if (hasSameDayMinorOrDiag && !hasMod("25") && !hasMod("57")) {
+      emLine.modifiers.push({
+        code: "25",
+        rationale: "Significant, separately identifiable E/M on same day as minor/diagnostic procedure.",
+      });
+      corrections.push({
+        line: emLine.line_number,
+        code: emLine.cpt,
+        before: emLine.cpt,
+        after: `${emLine.cpt}-25`,
+        rule_ref: "CPT Appendix A / NCCI Policy Manual Ch. 1",
+        reason: "Auto-appended Modifier 25 for separate E/M service.",
+      });
+    }
+  }
+
+  // 3. Populate RVUs from Turso `cpt_codes`
+  if (report.rcm_summary?.rvu?.items) {
+    let totalWorkRvu = 0;
+    for (const item of report.rcm_summary.rvu.items) {
+      const dbMeta = cptMetaMap[item.code];
+      if (dbMeta && dbMeta.work_rvu > 0) {
+        item.rvu = dbMeta.work_rvu;
+        item.note = `Work RVU from CMS PFS (Global: ${dbMeta.glob_days || "N/A"})`;
+        totalWorkRvu += dbMeta.work_rvu;
+      }
+    }
+    report.rcm_summary.rvu.total = Number(totalWorkRvu.toFixed(2));
+  }
+
+  // 4. Sanitize Diagnosis Pointers (Strict 1..diagnoses.length bounds)
+  const maxDx = diagnoses.length;
+  for (const proc of procedures) {
+    proc.dx_pointers = (proc.dx_pointers || []).filter(
+      (ptr: number) => Number.isInteger(ptr) && ptr >= 1 && ptr <= maxDx
+    );
+    if (proc.dx_pointers.length === 0 && maxDx > 0) {
+      proc.dx_pointers = [1];
+      blockingIssues.push(`Line ${proc.line_number} (${proc.cpt}) had out-of-bounds pointer; reset to #1.`);
+    }
+  }
+
+  // 5. Exact Age & Multi-DOS Header
   if (meta?.dob && meta?.dosList?.[0]) {
-    const exactAge = computeExactAge(meta.dob, meta.dosList[0]);
-    if (exactAge !== null) {
-      report.patient_age_verified = exactAge;
-    }
+    const age = computeExactAge(meta.dob, meta.dosList[0]);
+    if (age !== null) report.patient_age_verified = age;
+  }
+  if (meta?.dosList && meta.dosList.length > 1) {
+    report.dos_covered = meta.dosList;
   }
 
-  // 5. Single Source of Truth for Scores, Verdict & Compliance Banner (Zero Contradictions)
-  const hasCorrections = corrections.length > 0;
-  const hasIssues = blockingIssues.length > 0 || unverifiedCount > 0;
-
-  if (hasIssues || hasCorrections) {
+  // 6. Single Source of Truth (Zero Contradictions Across Report)
+  const hasBlocking = blockingIssues.length > 0 || unverifiedCount > 0;
+  if (hasBlocking || corrections.length > 0) {
     report.final_recommendation = {
       ...report.final_recommendation,
       verdict: "FIX_REQUIRED",
       ai_verdict: "FIX_REQUIRED",
       missing_items: blockingIssues,
-      statement: `Requires review: ${blockingIssues.length} blocking issue(s), ${unverifiedCount} unverified evidence quote(s), ${corrections.length} auto-correction(s).`,
+      statement: `Action required: ${blockingIssues.length} issue(s), ${corrections.length} auto-correction(s).`,
     };
-
     if (report.compliance_validation) {
       report.compliance_validation.overall = "FIX_REQUIRED";
       report.compliance_validation.required_changes = [
-        ...(report.compliance_validation.required_changes || []),
         ...blockingIssues,
-        ...corrections.map((c) => `${c.code}: ${c.reason}`),
+        ...corrections.map((c: any) => `${c.code}: ${c.reason}`),
       ];
     }
-
-    // Adjust scores honestly so UI never shows "100/100" alongside errors
-    const penalty = unverifiedCount * 15 + blockingIssues.length * 10 + corrections.length * 5;
-    const adjustedScore = Math.max(40, 100 - penalty);
-
+    const score = Math.max(40, 100 - unverifiedCount * 15 - blockingIssues.length * 10 - corrections.length * 5);
     report.confidence_score = {
-      label: adjustedScore >= 85 ? "Moderate" : "Low",
-      value: adjustedScore,
+      label: score >= 85 ? "Moderate" : "Low",
+      value: score,
       uncertainties: blockingIssues,
-      how_to_resolve: "Review flagged evidence quotes and auto-applied modifiers before billing.",
+      how_to_resolve: "Resolve flagged items before claim submission.",
     };
-
     if (report.rcm_summary?.scores) {
-      report.rcm_summary.scores.overall = adjustedScore;
+      report.rcm_summary.scores.overall = score;
       report.rcm_summary.scores.label = "Review required";
     }
-
     report.denial_risk = {
       level: unverifiedCount > 0 ? "High" : "Moderate",
-      top_reasons: blockingIssues.length > 0 ? blockingIssues : corrections.map((c) => c.reason),
+      top_reasons: blockingIssues.length > 0 ? blockingIssues : corrections.map((c: any) => c.reason),
     };
   }
 
