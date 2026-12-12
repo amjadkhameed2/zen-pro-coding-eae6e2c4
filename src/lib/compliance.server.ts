@@ -127,15 +127,16 @@ export async function runComplianceChecks(opts: {
           continue;
         }
         const status = str(row["status_code"]).toUpperCase();
-        if (["I", "N", "X"].includes(status)) {
-          findings.push({
-            severity: "error",
-            area: "cpt",
-            line: l.line,
-            code: l.code,
-            message: `${l.code} has Medicare status ${status} (not valid/payable for Medicare).`,
-            suggestion: "Confirm payer policy or use an alternative code.",
-          });
+        // PFS status indicators: I = not valid for Medicare (another code is used), N = non-covered,
+        // X = excluded from the PFS because another fee schedule pays it (clinical lab CLFS, DME, drugs...). X is NOT an error.
+        if (status === "I") {
+          findings.push({ severity: "warning", area: "cpt", line: l.line, code: l.code, message: `${l.code} has Medicare status I (not valid for Medicare purposes; Medicare uses another code).`, suggestion: "Check the Medicare-specific replacement code (often a G-code) if the payer is Medicare." });
+        } else if (status === "N") {
+          findings.push({ severity: "warning", area: "cpt", line: l.line, code: l.code, message: `${l.code} has Medicare status N (non-covered service).`, suggestion: "For Medicare, check ABN / GY-GA modifier requirements. Other payers may cover it." });
+        } else if (status === "X") {
+          const n = Number(l.code);
+          const lab = /^\d{5}$/.test(l.code) && n >= 80000 && n <= 89999;
+          findings.push({ severity: "info", area: "cpt", line: l.line, code: l.code, message: `${l.code} is not paid under the Physician Fee Schedule (status X); it is paid under ${lab ? "the Clinical Laboratory Fee Schedule (CLFS)" : "another fee schedule"}.${lab ? " It is billable; the PFS RVU/dollar estimate does not apply." : ""}`, suggestion: lab ? "CLIA-waived tests need modifier QW." : "No action unless the payer says otherwise." });
         }
         const glob = str(row["glob_days"]);
         if (["010", "090"].includes(glob)) {
@@ -253,6 +254,20 @@ export async function runComplianceChecks(opts: {
             }
           }
         }
+      }
+
+      // 2b. A 59/X{EPSU} modifier on a line that no NCCI edit on this claim requires is unsupported (a common AI error).
+      if (codes.length > 1) {
+        const edited = new Set<string>();
+        try {
+          const ptp2 = await turso.execute({ sql: `SELECT column_2 FROM ncci_ptp_edits WHERE column_1 IN (${placeholders(codes.length)}) AND column_2 IN (${placeholders(codes.length)}) AND TRIM(modifier) = '1'`, args: [...codes, ...codes] });
+          for (const r of ptp2.rows) edited.add(str(r["column_2"]).toUpperCase());
+          for (const l of lines) {
+            if (l.modifiers.some((m) => ["59", "XE", "XS", "XP", "XU"].includes(m)) && !edited.has(l.code)) {
+              findings.push({ severity: "warning", area: "modifier", line: l.line, code: l.code, message: `Modifier ${l.modifiers.filter((m) => ["59", "XE", "XS", "XP", "XU"].includes(m)).join("/")} on ${l.code} is not required: no active NCCI edit on this claim lists ${l.code} as a column-2 code.`, suggestion: "Remove the modifier unless a payer-specific rule requires it." });
+            }
+          }
+        } catch { /* best-effort */ }
       }
 
       // 3. MUE limits

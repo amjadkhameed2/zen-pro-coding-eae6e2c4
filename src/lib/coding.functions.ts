@@ -281,7 +281,10 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
         },
       ],
     });
-    const report = privacy.restore(rawReport);
+    // Deterministic corrections FIRST, so the verification block and the AI validation loop both work on the
+    // corrected claim (lesion-count codes, relevant dx pointers, in-office services). Idempotent: repeated below.
+    const rawFixed = applyClaimCorrections(rawReport as never, aiText).report;
+    const report = privacy.restore(rawFixed);
 
     // 4. Compliance validation — every code is challenged against NCCI, MUE,
     // CMS, LCD/NCD, ICD-10-CM/CPT validity for the date of service and payer
@@ -293,7 +296,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     const fullMemory = await lookupMemory({ ...ctxParts, cptSet }, "full");
     const skipValidation = fullMemory.grade === "trusted" && ver.checks.summary.errors === 0;
     const validated = await runComplianceValidation(
-      rawReport as unknown as Record<string, unknown>,
+      rawFixed as unknown as Record<string, unknown>,
       aiText,
       caseRow?.payer ?? null,
       ver.promptBlock,
@@ -428,11 +431,12 @@ ${aiText.slice(0, 80_000)}`,
 
     // Validate the recoded report against payer / NCCI / CMS / LCD rules and
     // auto-apply required fixes before saving the new version.
-    const report = privacy.restore(rawReport);
+    const rawFixed = applyClaimCorrections(rawReport as never, aiText).report;
+    const report = privacy.restore(rawFixed);
     const dosTrue = (caseRes.data?.date_of_service as string | null) ?? null;
     const ver = await buildVerification(report as unknown as Record<string, unknown>, dosTrue, casePayer, extracted);
     const validated = await runComplianceValidation(
-      rawReport as unknown as Record<string, unknown>,
+      rawFixed as unknown as Record<string, unknown>,
       aiText,
       casePayer,
       ver.promptBlock,
