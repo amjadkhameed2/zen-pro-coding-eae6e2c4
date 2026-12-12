@@ -1,68 +1,145 @@
 // src/lib/rcm/guards/turso-grounding.ts
-import { createClient } from "@libsql/client"; // Turso client
 
-export interface TursoCodeRow {
+export interface TursoHttpClient {
+  execute: (stmt: { sql: string; args?: Array<string | number | null> }) => Promise<{ rows: Record<string, unknown>[] }>;
+}
+
+export function createTursoHttpClient(): TursoHttpClient | null {
+  const rawUrl = process.env.TURSO_DATABASE_URL;
+  const authToken = process.env.TURSO_AUTH_TOKEN;
+  if (!rawUrl || !authToken) return null;
+
+  const httpUrl = rawUrl.replace(/^libsql:\/\//i, "https://").replace(/\/$/, "") + "/v2/pipeline";
+
+  return {
+    async execute({ sql, args = [] }) {
+      const res = await fetch(httpUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          requests: [
+            {
+              type: "execute",
+              stmt: {
+                sql,
+                args: args.map((v) =>
+                  v === null
+                    ? { type: "null" }
+                    : typeof v === "number"
+                    ? { type: "integer", value: String(v) }
+                    : { type: "text", value: String(v) }
+                ),
+              },
+            },
+            { type: "close" },
+          ],
+        }),
+      });
+
+      if (!res.ok) return { rows: [] };
+      const data = await res.json();
+      const result = data?.results?.[0]?.response?.result;
+      if (!result?.cols || !result?.rows) return { rows: [] };
+
+      const cols: string[] = result.cols.map((c: { name: string }) => c.name);
+      const rows = result.rows.map((r: Array<{ value?: string | number | null }>) => {
+        const obj: Record<string, unknown> = {};
+        cols.forEach((col, idx) => {
+          obj[col] = r[idx]?.value ?? null;
+        });
+        return obj;
+      });
+      return { rows };
+    },
+  };
+}
+
+export interface GroundedIcdCandidate {
   code: string;
   description: string;
 }
 
-/**
- * 1. Fetch entire ICD-10 subcategory family from Turso BEFORE LLM picks a code.
- * Example: If candidate is K42.10 or K42.1, fetch ALL K42.% codes from CMS table in Turso
- * so the LLM can compare K42.0, K42.1, and K42.9 side-by-side.
- */
-export async function fetchCodeFamilyFromTurso(
-  turso: ReturnType<typeof createClient>,
-  seedCodeOrKeyword: string
-): Promise<TursoCodeRow[]> {
-  const clean = seedCodeOrKeyword.trim().toUpperCase();
-
-  // If it looks like an ICD-10 code (e.g. K42.10 or K42.1), pull the 3-char root family (K42%)
-  if (/^[A-Z]\d{2}/.test(clean)) {
-    const rootCategory = clean.slice(0, 3); // "K42"
-    const res = await turso.execute({
-      sql: `SELECT code, description FROM icd10_codes WHERE code LIKE ? AND is_billable = 1 ORDER BY code ASC`,
-      args: [`${rootCategory}%`],
-    });
-    return res.rows.map((r) => ({
-      code: String(r.code),
-      description: String(r.description),
-    }));
-  }
-
-  // Otherwise search by clinical keyword in Turso
-  const res = await turso.execute({
-    sql: `SELECT code, description FROM icd10_codes WHERE description LIKE ? AND is_billable = 1 LIMIT 25`,
-    args: [`%${seedCodeOrKeyword.trim()}%`],
-  });
-  return res.rows.map((r) => ({
-    code: String(r.code),
-    description: String(r.description),
-  }));
+export interface GroundedCptMeta {
+  hcpcs: string;
+  description: string;
+  work_rvu: number;
+  glob_days: string;
+  mult_proc: string;
+  bilat_surg: string;
 }
 
-/**
- * 2. Smart CMS Description Filter (Handles "without obstruction or gangrene" logic)
- * Prevents picking a "with complication" code when the medical note does NOT document that complication.
- */
-export function rankTursoCandidatesByNote(
+export async function getGroundedIcdOptions(
+  turso: TursoHttpClient,
   sourceNote: string,
-  candidates: TursoCodeRow[]
-): TursoCodeRow[] {
+  candidateSeeds: string[]
+): Promise<GroundedIcdCandidate[]> {
   const note = sourceNote.toLowerCase();
+  const seen = new Set<string>();
+  const results: GroundedIcdCandidate[] = [];
 
-  return candidates.filter((item) => {
-    const desc = item.description.toLowerCase();
+  for (const seed of candidateSeeds) {
+    const clean = seed.trim().toUpperCase();
+    const isCode = /^[A-Z]\d{2}/.test(clean);
 
-    // Check if CMS description requires "with X" (excluding "without X")
-    const withMatch = desc.match(/\bwith\s+([a-z\s]+?)(?:,|$|\bwithout\b)/);
-    if (withMatch) {
-      const requiredCondition = withMatch[1].trim();
-      // Ignore generic phrases like "with mention of"
-      if (requiredCondition && !note.includes(requiredCondition)) {
-        return false; // Drop code because note does NOT document this complication!
+    const query = isCode
+      ? {
+          sql: `SELECT code, long_description FROM icd10_codes WHERE code LIKE ? AND is_billable = 1 ORDER BY code ASC`,
+          args: [`${clean.slice(0, 3)}%`],
+        }
+      : {
+          sql: `SELECT code, long_description FROM icd10_codes WHERE long_description LIKE ? AND is_billable = 1 LIMIT 20`,
+          args: [`%${seed.trim()}%`],
+        };
+
+    const res = await turso.execute(query);
+
+    for (const row of res.rows) {
+      const code = String(row.code ?? "");
+      const desc = String(row.long_description ?? "");
+      if (!code || seen.has(code)) continue;
+
+      const descLower = desc.toLowerCase();
+      const withMatch = descLower.match(/\bwith\s+([a-z\s]+?)(?:,|$|\bwithout\b)/);
+      if (withMatch) {
+        const reqCond = withMatch[1].trim();
+        if (reqCond && !note.includes(reqCond)) continue;
       }
+
+      seen.add(code);
+      results.push({ code, description: desc });
     }
-    return true;
-  });
+  }
+
+  return results;
+}
+
+export async function getCptMetadataFromTurso(
+  turso: TursoHttpClient,
+  cptCodes: string[]
+): Promise<Record<string, GroundedCptMeta>> {
+  const map: Record<string, GroundedCptMeta> = {};
+
+  for (const code of cptCodes) {
+    const res = await turso.execute({
+      sql: `SELECT hcpcs, description, work_rvu, glob_days, mult_proc, bilat_surg FROM cpt_codes WHERE hcpcs = ? AND (mod IS NULL OR mod = '') LIMIT 1`,
+      args: [code.trim()],
+    });
+
+    if (res.rows.length > 0) {
+      const r = res.rows[0];
+      map[code] = {
+        hcpcs: String(r.hcpcs ?? ""),
+        description: String(r.description || ""),
+        work_rvu: parseFloat(String(r.work_rvu || "0")) || 0,
+        glob_days: String(r.glob_days || ""),
+        mult_proc: String(r.mult_proc || ""),
+        bilat_surg: String(r.bilat_surg || ""),
+      };
+    }
+  }
+
+  return map;
 }
