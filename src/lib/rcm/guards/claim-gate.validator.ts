@@ -252,6 +252,47 @@ if (!emLine && hasClinicalEval) {
       });
     }
   }
+// Universal Facility Setting Rule (POS 21 Inpatient / POS 23 ED):
+// Converts 93000 -> 93010 and auto-appends -26 for any CPT having a CMS PFS '-26' row in Turso
+for (const proc of procedures) {
+  const pos = String(proc.place_of_service || "");
+  if (pos === "21" || pos === "23") {
+    if (proc.cpt === "93000") {
+      proc.cpt = "93010";
+      proc.description = "Electrocardiogram, routine ECG with at least 12 leads; interpretation and report only";
+      corrections.push({
+        line: proc.line_number,
+        code: "93010",
+        before: "93000",
+        after: "93010",
+        rule_ref: "CMS PFS POS 21/23 Professional Component Rule",
+        reason: "Converted global ECG 93000 to professional interpretation 93010 in facility setting.",
+      });
+    } else if (proc.cpt) {
+      const pcCheck = await turso.execute({
+        sql: `SELECT 1 FROM cpt_codes WHERE hcpcs = ? AND mod = '26' LIMIT 1`,
+        args: [proc.cpt],
+      });
+      if ((pcCheck.rows ?? []).length > 0) {
+        proc.modifiers = proc.modifiers || [];
+        if (!proc.modifiers.some((m: any) => m.code === "26")) {
+          proc.modifiers.push({
+            code: "26",
+            rationale: "Professional component only in facility setting (CMS PFS PC/TC indicator).",
+          });
+          corrections.push({
+            line: proc.line_number,
+            code: `${proc.cpt}-26`,
+            before: proc.cpt,
+            after: `${proc.cpt}-26`,
+            rule_ref: "CMS PFS POS 21/23 Professional Component (-26)",
+            reason: `Appended modifier -26 per CMS PFS PC/TC rules in facility POS ${pos}.`,
+          });
+        }
+      }
+    }
+  }
+}
 
   // 3. Populate RVUs from Turso `cpt_codes` (including any auto-added E/M line)
 if (report.rcm_summary?.rvu) {
