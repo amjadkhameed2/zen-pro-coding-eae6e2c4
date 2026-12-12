@@ -47,7 +47,10 @@ function PendingPage() {
     setStatus(s);
 
     if (s === "pending" && isFirstAdminBootstrapUser(user.id)) {
-      const { data: setupComplete, error } = await supabase.rpc("bootstrap_first_admin");
+      const bootstrapFirstAdminRpc = supabase.rpc as unknown as (
+        functionName: "bootstrap_first_admin",
+      ) => Promise<{ data: boolean | null; error: { message: string } | null }>;
+      const { data: setupComplete, error } = await bootstrapFirstAdminRpc("bootstrap_first_admin");
       if (error) {
         toast.error(error.message);
       } else if (setupComplete === true) {
