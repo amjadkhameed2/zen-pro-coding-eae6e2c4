@@ -91,3 +91,12 @@ describe("deidentify extras", () => {
     expect(r.text).toContain("DOS:");
   });
 });
+
+describe("gate does not trip on its own tokens", () => {
+  it("colon-labelled IDs are replaced and pass the gate", () => {
+    const o = deidentify("Member ID: TEST-000004\nMRN: TEST-000009\nSSN: unknown\nPolicy Number: N/A", { offsetDays: 3 });
+    expect(o.text).not.toContain("TEST-0000");
+    expect(findResidualIdentifiers(o.text)).toEqual([]);
+  });
+  it("still blocks an unredacted alphabetic ID", () => expect(findResidualIdentifiers("MRN: ABCDEF")).toContain("LABELLED_ID"));
+});

@@ -635,6 +635,19 @@ export function unshiftIsoDate(shiftedIso: string | null | undefined, offsetDays
   return shiftIsoDate(shiftedIso, -offsetDays);
 }
 
+const PLACEHOLDER = /^(none|unknown|unk|pending|n\/a|na|nil|null|not|declined|refused|self|blank|medicare|medicaid|commercial|private|cash|uninsured|on|available|provided|given|required|verified|active|inactive|redacted)$/i;
+/** A labelled ID is a leak only if its value is neither one of our own tokens (HEALTHPLAN_ID_01) nor a placeholder word. */
+function hasLabelledIdLeak(text: string): boolean {
+  const re = new RegExp(`\\b(?:${alt(["MRN", "SSN", "Member ID", "Subscriber ID", "Policy Number"])})\\b\\s*[:#]\\s*([A-Za-z0-9_-]{4,})`, "g");
+  for (const m of text.matchAll(re)) {
+    const v = m[1] ?? "";
+    if (/^[A-Z][A-Z_]*_(?:TOKEN_)?\d{1,3}$/.test(v)) continue; // our own replacement token
+    if (PLACEHOLDER.test(v) || !/[A-Za-z0-9]/.test(v)) continue;
+    return true;
+  }
+  return false;
+}
+
 /** Quick leak test: returns identifier classes still visible in `text` (used as a pre-LLM gate). */
 export function findResidualIdentifiers(text: string): string[] {
   const probes: Array<[string, RegExp]> = [
@@ -645,7 +658,8 @@ export function findResidualIdentifiers(text: string): string[] {
     ["IP", /\b(?:\d{1,3}\.){3}\d{1,3}\b/],
     ["US_DATE", /(?<![\d/.-])\d{1,2}\/\d{1,2}\/(?:\d{4}|\d{2})(?![\d/])/],
     ["TEXT_DATE", new RegExp(`\\b${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+(?:19|20)\\d{2}\\b`)],
-    ["LABELLED_ID", new RegExp(`\\b(?:${alt(["MRN", "SSN", "Member ID", "Subscriber ID", "Policy Number"])})\\b\\s*[:#]\\s*[A-Za-z0-9-]{4,}`)],
   ];
-  return probes.filter(([, re]) => re.test(text)).map(([n]) => n);
+  const leaks = probes.filter(([, re]) => re.test(text)).map(([n]) => n);
+  if (hasLabelledIdLeak(text)) leaks.push("LABELLED_ID");
+  return leaks;
 }
