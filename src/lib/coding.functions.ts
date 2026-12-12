@@ -12,11 +12,9 @@ import { applyClaimCorrections } from "./rcm/claim-corrections";
 import { applyCoverageRepoints } from "./rcm/coverage";
 import { lookupMemory, memoryPromptHint, partsFromCase } from "./rcm/memory.server";
 import { getRules } from "./rcm/rules-store.server";
-import { createTursoHttpClient, getGroundedIcdOptions } from "./rcm/guards/turso-grounding";
+import { getTurso } from "./turso.server";
+import { getGroundedIcdOptions } from "./rcm/guards/turso-grounding";
 import { runFinalClaimGate } from "./rcm/guards/claim-gate.validator";
-
-function getTursoClient() {
-  return createTursoHttpClient();
 }
 const MODEL = "gemini-2.5-flash";
 
@@ -325,7 +323,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     const fullText = usable.map((d) => d.ocr_text ?? "").join("\n\n");
     const ver = await buildVerification(report as unknown as Record<string, unknown>, dosTrue, caseRow?.payer ?? null, extractedJson);
 
-    const turso = getTursoClient();
+    const turso = await getTurso().catch(() => null);
     let groundedIcdBlock = "";
     if (turso) {
       try {
