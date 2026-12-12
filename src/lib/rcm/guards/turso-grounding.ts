@@ -46,12 +46,27 @@ export async function getGroundedIcdOptions(
       const desc = String(row.long_description ?? "");
       if (!code || seen.has(code)) continue;
 
-      const descLower = desc.toLowerCase();
-      const withMatch = descLower.match(/\bwith\s+([a-z\s]+?)(?:,|$|\bwithout\b)/);
-      if (withMatch) {
-        const reqCond = withMatch[1].trim();
-        if (reqCond && !note.includes(reqCond)) continue;
+         const descLower = desc.toLowerCase();
+    const withMatch = descLower.match(/\bwith\s+([^;]+?)(?:\bwithout\b|$)/);
+    if (withMatch) {
+      const requiredItems = withMatch[1]
+        .split(/,|\band\b/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 2 && !s.startsWith("mention"));
+
+      const missingOrNegated = requiredItems.some((cond) => {
+        const isNegated =
+          note.includes(`without ${cond}`) ||
+          note.includes(`no ${cond}`) ||
+          (note.includes("without") && note.includes(`or ${cond}`));
+        return !note.includes(cond) || isNegated;
+      });
+
+      if (missingOrNegated) {
+        continue; // Drop code if ANY required complication is missing or negated in note
       }
+    }
+
 
       seen.add(code);
       results.push({ code, description: desc });
