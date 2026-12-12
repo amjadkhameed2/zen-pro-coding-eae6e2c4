@@ -219,19 +219,28 @@ if (!emLine && hasClinicalEval) {
     }
   }
 
-  // 3. Populate RVUs from Turso `cpt_codes`
-  if (report.rcm_summary?.rvu?.items) {
-    let totalWorkRvu = 0;
-    for (const item of report.rcm_summary.rvu.items) {
-      const dbMeta = cptMetaMap[item.code];
-      if (dbMeta && dbMeta.work_rvu > 0) {
-        item.rvu = dbMeta.work_rvu;
-        item.note = `Work RVU from CMS PFS (Global: ${dbMeta.glob_days || "N/A"})`;
-        totalWorkRvu += dbMeta.work_rvu;
-      }
-    }
-    report.rcm_summary.rvu.total = Number(totalWorkRvu.toFixed(2));
-  }
+  // 3. Populate RVUs from Turso `cpt_codes` (including any auto-added E/M line)
+if (report.rcm_summary?.rvu) {
+  const updatedMetaMap = await getCptMetadataFromTurso(
+    turso,
+    procedures.map((p: any) => p.cpt).filter(Boolean)
+  );
+  let totalWorkRvu = 0;
+  report.rcm_summary.rvu.items = procedures.map((p: any) => {
+    const dbMeta = updatedMetaMap[p.cpt];
+    const wRvu = dbMeta?.work_rvu || 0;
+    totalWorkRvu += wRvu;
+    return {
+      rvu: wRvu,
+      code: p.cpt,
+      line: p.line_number,
+      note: dbMeta ? `Work RVU from CMS PFS (Global: ${dbMeta.glob_days || "N/A"})` : "RVU not in PFS",
+      allowed: null,
+    };
+  });
+  report.rcm_summary.rvu.total = Number(totalWorkRvu.toFixed(2));
+}
+
 
   // 4. Sanitize Diagnosis Pointers
   const maxDx = diagnoses.length;
@@ -254,41 +263,52 @@ if (!emLine && hasClinicalEval) {
     report.dos_covered = meta.dosList;
   }
 
-  // 6. Single Source of Truth (Zero Contradictions Across Report)
-  const hasBlocking = blockingIssues.length > 0 || unverifiedCount > 0;
-  if (hasBlocking || corrections.length > 0) {
-    report.final_recommendation = {
-      ...report.final_recommendation,
-      verdict: "FIX_REQUIRED",
-      ai_verdict: "FIX_REQUIRED",
-      missing_items: blockingIssues,
-      statement: `Action required: ${blockingIssues.length} issue(s), ${corrections.length} auto-correction(s).`,
-    };
-    if (report.compliance_validation) {
-      report.compliance_validation.overall = "FIX_REQUIRED";
-      report.compliance_validation.required_changes = [
-        ...blockingIssues,
-        ...corrections.map((c: any) => `${c.code}: ${c.reason}`),
-      ];
-    }
-    const score = Math.max(40, 100 - unverifiedCount * 15 - blockingIssues.length * 10 - corrections.length * 5);
-    report.confidence_score = {
-      label: score >= 85 ? "Moderate" : "Low",
-      value: score,
-      uncertainties: blockingIssues,
-      how_to_resolve: "Resolve flagged items before claim submission.",
-    };
-    if (report.rcm_summary?.scores) {
-      report.rcm_summary.scores.overall = score;
-      report.rcm_summary.scores.label = "Review required";
-    }
-    report.denial_risk = {
-      level: unverifiedCount > 0 ? "High" : "Moderate",
-      top_reasons: blockingIssues.length > 0 ? blockingIssues : corrections.map((c: any) => c.reason),
-    };
+  // 6. Single Source of Truth (Autonomous READY_TO_BILL when 0 blocking issues remain)
+const hasBlocking = blockingIssues.length > 0 || unverifiedCount > 0;
+if (hasBlocking) {
+  report.final_recommendation = {
+    ...report.final_recommendation,
+    verdict: "FIX_REQUIRED",
+    ai_verdict: "FIX_REQUIRED",
+    missing_items: blockingIssues,
+    statement: `Action required: ${blockingIssues.length} issue(s) need review before billing.`,
+  };
+  if (report.compliance_validation) {
+    report.compliance_validation.overall = "FIX_REQUIRED";
+    report.compliance_validation.required_changes = blockingIssues;
   }
-
-  if (report.rcm_summary) {
+  const score = Math.max(40, 100 - unverifiedCount * 15 - blockingIssues.length * 10);
+  report.confidence_score = {
+    label: score >= 85 ? "Moderate" : "Low",
+    value: score,
+    uncertainties: blockingIssues,
+    how_to_resolve: "Resolve flagged items before claim submission.",
+  };
+  if (report.rcm_summary?.scores) {
+    report.rcm_summary.scores.overall = score;
+    report.rcm_summary.scores.label = "Review required";
+  }
+  report.denial_risk = {
+    level: "High",
+    top_reasons: blockingIssues,
+  };
+} else {
+  // 0 blocking issues (even if auto-corrections were applied) -> Autonomous READY_TO_BILL!
+  report.final_recommendation = {
+    ...report.final_recommendation,
+    verdict: "READY_TO_BILL",
+    ai_verdict: "READY_TO_BILL",
+    missing_items: [],
+    statement: corrections.length > 0
+      ? `Ready to bill (${corrections.length} rule-based auto-correction applied).`
+      : "Claim verified and ready to bill.",
+  };
+  if (report.compliance_validation) {
+    report.compliance_validation.overall = "READY_TO_BILL";
+  }
+  report.denial_risk = { level: "Low", top_reasons: [] };
+}
+if (report.rcm_summary) {
     report.rcm_summary.corrections = corrections;
   }
 
