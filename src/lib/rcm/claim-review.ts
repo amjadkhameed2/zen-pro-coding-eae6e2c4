@@ -66,6 +66,43 @@ export function checkPointers(report: Rec): ReviewFinding[] {
   return out;
 }
 
+// ------------------------------------------------------------------ bilateral / laterality + orphan diagnoses
+/** For a line with modifier 50, find a right/left diagnosis pair of the same condition (same code stem). Returns 1-based indexes. */
+export function bilateralPair(report: Rec, line: ClaimLine): [number, number] | null {
+  if (!line.modifiers.includes("50")) return null;
+  const dx = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
+  const side = (d: Rec) => { const t = `${s(d["icd10_description"])}`.toLowerCase(); return /\bright\b/.test(t) && !/\bleft\b/.test(t) ? "R" : /\bleft\b/.test(t) && !/\bright\b/.test(t) ? "L" : ""; };
+  for (let i = 0; i < dx.length; i++) for (let j = 0; j < dx.length; j++) {
+    const a = s(dx[i]!["icd10_cm"]).toUpperCase(), b = s(dx[j]!["icd10_cm"]).toUpperCase();
+    if (i !== j && side(dx[i]!) === "R" && side(dx[j]!) === "L" && a.length === b.length && a.length >= 6 && a.slice(0, -1) === b.slice(0, -1)) return [i + 1, j + 1];
+  }
+  return null;
+}
+
+export function checkDxCoverage(report: Rec): ReviewFinding[] {
+  const out: ReviewFinding[] = [];
+  const dx = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
+  const lines = claimLines(report);
+  for (const l of lines) {
+    const pair = bilateralPair(report, l);
+    const ptr = Array.isArray(l.pointers) ? (l.pointers as unknown[]).map(Number) : [];
+    if (pair) {
+      const miss = pair.filter((n) => !ptr.includes(n));
+      if (miss.length) out.push({ severity: "warning", area: "pointer", code: l.code, message: `${l.code} is billed with modifier 50 (bilateral) but its pointers do not include both laterality diagnoses (${pair.map((n) => s(dx[n - 1]?.["icd10_cm"])).join(" and ")}).`, suggestion: "Point the bilateral line at both the right and the left diagnosis." });
+    } else if (l.modifiers.includes("50")) {
+      out.push({ severity: "info", area: "pointer", code: l.code, message: `${l.code} has modifier 50 but the report has no right/left diagnosis pair for it.`, suggestion: "Confirm both sides are documented and coded (or use a bilateral ICD-10 code where one exists)." });
+    }
+  }
+  const primary = Number(report["primary_diagnosis_index"] ?? 0) || 0;
+  const used = new Set<number>();
+  for (const l of lines) if (Array.isArray(l.pointers)) for (const n of l.pointers as unknown[]) used.add(Number(n));
+  if (lines.length) dx.forEach((d, i) => {
+    if (used.has(i + 1)) return;
+    out.push({ severity: i === primary ? "warning" : "info", area: "pointer", code: s(d["icd10_cm"]), message: `Diagnosis ${s(d["icd10_cm"])} (#${i + 1}) is not linked to any service line.`, suggestion: "Link it to the line it supports, or remove it if it is not reportable for this claim." });
+  });
+  return out;
+}
+
 // ------------------------------------------------------------------ G2211 / Medicare visit complexity add-on
 const PREVENTIVE_OTHER = /^(G0438|G0439|G0402|G0008|G0009|G0010|9047[1-4]|9046[01]|9039\d|9065\d|9066\d|9067\d|9068\d|9069\d|99381|99382|99383|99384|99385|99386|99387|99391|99392|99393|99394|99395|99396|99397)$/;
 
@@ -232,6 +269,7 @@ export function reviewClaim(a: ReviewInput): ClaimReview {
 
   const findings: ReviewFinding[] = [
     ...checkPointers(a.report),
+    ...checkDxCoverage(a.report),
     ...checkG2211(a.report, a.payer, a.recordText, a.extracted),
     ...checkClia(a.report, a.recordText),
     ...checkEcg(a.report, a.recordText),
@@ -270,7 +308,17 @@ export function autoCorrectEm(report: Rec, extracted: unknown, medicare?: boolea
 // ------------------------------------------------------------------ clean the AI validation block
 const CODE_IN_TEXT = /\b(\d{4}[0-9FTU]|[A-V]\d{4})\b/g;
 
-export function sanitizeValidation(validation: unknown, report: Rec): { validation: Rec; removed: number } {
+const VALID_POS = new Set(["02","03","04","05","06","07","08","09","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","31","32","33","34","41","42","49","50","51","52","53","54","55","56","57","58","60","61","62","65","71","72","81","99"]);
+const POS_TEXT = /place of service|\bPOS\b/i;
+
+/** True when every line's POS is a real CMS code and the record text states that same code. */
+export function posIsConsistent(report: Rec, recordText: string): boolean {
+  const lines = claimLines(report);
+  if (!lines.length || !recordText) return false;
+  return lines.every((l) => l.pos && VALID_POS.has(l.pos.padStart(2, "0")) && new RegExp(`(place of service|\\bPOS\\b)[^\\n]{0,40}?\\b0?${Number(l.pos)}\\b`, "i").test(recordText));
+}
+
+export function sanitizeValidation(validation: unknown, report: Rec, recordText = ""): { validation: Rec; removed: number } {
   if (!isRec(validation)) return { validation: {}, removed: 0 };
   const present = new Set<string>();
   const dxPresent = new Set<string>();
@@ -279,6 +327,8 @@ export function sanitizeValidation(validation: unknown, report: Rec): { validati
   const absentIn = (t: string) => [...t.matchAll(CODE_IN_TEXT)].map((m) => m[1]!.toUpperCase()).some((c) => !present.has(c));
   let removed = 0;
   const v: Rec = { ...validation };
+  const posOk = posIsConsistent(report, recordText);
+  const posGeneric = (txt: string) => POS_TEXT.test(txt) && /verify|confirm|appropriate/i.test(txt);
 
   if (Array.isArray(v["code_reviews"])) {
     v["code_reviews"] = (v["code_reviews"] as unknown[]).filter((c) => {
@@ -293,12 +343,13 @@ export function sanitizeValidation(validation: unknown, report: Rec): { validati
   if (Array.isArray(v["guideline_checks"])) {
     v["guideline_checks"] = (v["guideline_checks"] as unknown[]).map((g) => {
       if (!isRec(g)) return g;
+      if (posOk && s(g["status"]).toUpperCase() === "FAIL" && posGeneric(JSON.stringify(g))) { removed++; return { ...g, status: "PASS", detail: `${s(g["detail"])} (POS is a valid CMS code and matches the record)` }; }
       if (s(g["status"]).toUpperCase() === "FAIL" && absentIn(`${s(g["detail"])} ${s(g["fix"])}`)) { removed++; return { ...g, status: "FIXED", detail: `${s(g["detail"])} (already corrected in the final report)` }; }
       return g;
     });
   }
   if (Array.isArray(v["denial_risks"])) v["denial_risks"] = (v["denial_risks"] as unknown[]).filter((d) => { const gone = isRec(d) && absentIn(`${s(d["risk"])} ${s(d["prevention"])}`); if (gone) removed++; return !gone; });
-  if (Array.isArray(v["required_changes"])) v["required_changes"] = (v["required_changes"] as unknown[]).filter((t) => { const gone = typeof t === "string" && absentIn(t); if (gone) removed++; return !gone; });
+  if (Array.isArray(v["required_changes"])) v["required_changes"] = (v["required_changes"] as unknown[]).filter((t) => { const gone = typeof t === "string" && (absentIn(t) || (posOk && posGeneric(t))); if (gone) removed++; return !gone; });
 
   const stillBad =
     (Array.isArray(v["code_reviews"]) && (v["code_reviews"] as unknown[]).some((c) => isRec(c) && /NOT_BILLABLE|INVALID|REJECT/i.test(s(c["verdict"])))) ||
@@ -308,8 +359,19 @@ export function sanitizeValidation(validation: unknown, report: Rec): { validati
 }
 
 // ------------------------------------------------------------------ write the review back into the stored report
-export function finalizeReport(report: Rec, validation: unknown, review: Pick<ClaimReview, "verdict" | "reasons">): Rec {
-  const san = sanitizeValidation(validation, report);
+export const EM_GAP = /(lacks?|missing|no)\b[^.]{0,40}\b(E\/?M|evaluation and management)|E\/?M (documentation|visit|service)[^.]{0,30}(missing|absent|not documented)/i;
+
+export function finalizeReport(report: Rec, validation: unknown, review: Pick<ClaimReview, "verdict" | "reasons">, recordText = ""): Rec {
+  const san = sanitizeValidation(validation, report, recordText);
+  // A procedure-only note has no E/M to document: drop that generic gap so it does not lower the score.
+  const hasEm = claimLines(report).some((l) => isAnyEm(l.code));
+  let gapsDropped = 0;
+  if (!hasEm && Array.isArray(report["documentation_gaps"])) {
+    const keep = (report["documentation_gaps"] as unknown[]).filter((g) => !(isRec(g) && EM_GAP.test(`${s(g["area"])} ${s(g["description"])}`)));
+    gapsDropped = (report["documentation_gaps"] as unknown[]).length - keep.length;
+    report = { ...report, documentation_gaps: keep };
+  }
+  san.removed += gapsDropped;
   const fr = isRec(report["final_recommendation"]) ? (report["final_recommendation"] as Rec) : {};
   const aiStatement = s(fr["statement"]);
   const aiMissing = Array.isArray(fr["missing_items"]) ? (fr["missing_items"] as unknown[]).map(s) : [];
