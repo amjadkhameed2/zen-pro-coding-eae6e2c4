@@ -1,5 +1,5 @@
 // Server-only: privacy + enrichment steps wrapped around the existing coding pipeline.
-import { reviewClaim, claimLines, isAnyEm, EM_GAP, type ClaimReview } from "./claim-review";
+import { reviewClaim, claimLines, isAnyEm, EM_GAP, stampDocumentedMdm, type ClaimReview } from "./claim-review";
 import { lineHasSupportingDx, type ClaimCorrectionResult } from "./claim-corrections";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { deidentify, findResidualIdentifiers, reidentifyDeep, unshiftIsoDate, type VaultEntry } from "./deidentify";
@@ -82,7 +82,8 @@ export function buildRcmSummary(args: {
   extracted?: unknown;
   corrections?: ClaimCorrectionResult;
 }): RcmSummary {
-  const r = args.report;
+    const r = args.report;
+  const extracted = stampDocumentedMdm(args.extracted, args.recordText);
   const dx = (Array.isArray(r["diagnoses"]) ? r["diagnoses"] : []).filter(isRec);
   const procs = (Array.isArray(r["procedures"]) ? r["procedures"] : []).filter(isRec);
   const noEm = !claimLines(r).some((l) => isAnyEm(l.code));
@@ -92,7 +93,8 @@ export function buildRcmSummary(args: {
     ...procs.map((p) => ({ code: str(p["cpt"] || p["hcpt"] || p["hcpcs"]), quote: str(p["evidence_quote"]) })),
   ]);
   // Deterministic claim review (pointers, G2211, QW, ECG, missed charges, documentation queries, verdict)
-  const review: ClaimReview = reviewClaim({ report: r, recordText: args.recordText, payer: args.payer ?? null, extracted: args.extracted, priorFindings: args.checks.findings, extraFindings: args.corrections?.findings ?? [] });
+  const review: ClaimReview = reviewClaim({ report: r, recordText: args.recordText, payer: args.payer ?? null, extracted, priorFindings: args.checks.findings, extraFindings: args.corrections?.findings ?? [] });
+
   const withDx = claimLines(r).filter((l) => lineHasSupportingDx(r, l)).length;
   const scores = computeScores({
     findings: [...args.checks.findings, ...review.findings], documentationGaps: gaps, procedureCount: procs.length, proceduresWithSupportingDx: withDx,
