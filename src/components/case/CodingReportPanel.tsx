@@ -10,7 +10,7 @@ import {
 } from "@/lib/reportValidation";
 import { toast } from "sonner";
 import { RcmSummaryPanel } from "./RcmSummaryPanel";
-
+import { Cms1500ClaimPreview } from "../Cms1500ClaimPreview";
 type Diagnosis = {
   icd10_cm: string; icd10_description: string;
   icd11?: string | null; icd11_description?: string | null;
@@ -317,6 +317,13 @@ export function CodingReportPanel({
       </div>
 
       {caseId && <RcmSummaryPanel report={report.report} caseId={caseId} />}
+      <div className="no-print">
+        <Cms1500ClaimPreview
+          report={report.report}
+          dos={caseMeta?.date_of_service}
+          payer={caseMeta?.insurance?.payer}
+        />
+      </div>
 
       {/* Printable report */}
       <div id="printable-report" className="zc-report relative overflow-hidden rounded-xl border border-slate-200 bg-white p-6 text-slate-900 shadow-sm">
