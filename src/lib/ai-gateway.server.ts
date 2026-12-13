@@ -224,13 +224,17 @@ const hasKeys = async (p: "gemini" | "xai", envs: string[]) => {
 };
 
 /** Provider order: tries all Gemini models first, then automatically falls back to Groq/xAI on ANY outage (503, 404, 429). */
-export async function callAI(opts: CallOptions): Promise<string> {
+async function callAIWithFallback<T>(
+  opts: CallOptions,
+  parseResponse: (response: string) => T,
+): Promise<T> {
   const pref =
     ((await getConfig("ai_provider", "AI_PROVIDER")) || "gemini").toLowerCase() === "xai"
       ? "xai"
       : "gemini";
   const order = pref === "xai" ? (["xai", "gemini"] as const) : (["gemini", "xai"] as const);
   const failures: Error[] = [];
+  const invalidResponses: Error[] = [];
   for (const [i, p] of order.entries()) {
     if (
       i > 0 &&
@@ -238,16 +242,36 @@ export async function callAI(opts: CallOptions): Promise<string> {
     ) {
       continue;
     }
+    let response: string;
     try {
-      return await (p === "xai" ? callGrok(opts) : callGemini(opts));
+      response = await (p === "xai" ? callGrok(opts) : callGemini(opts));
     } catch (error) {
       failures.push(error instanceof Error ? error : new Error(String(error)));
+      continue;
     }
+    try {
+      return parseResponse(response);
+    } catch (error) {
+      invalidResponses.push(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  if (invalidResponses.length > 0) {
+    const cause = new AggregateError(invalidResponses, "AI providers returned invalid JSON.");
+    console.error("[AI JSON response invalid]", cause);
+    throw new Error(
+      "AI returned an invalid JSON response. Please retry; the report was not saved.",
+      { cause },
+    );
   }
 
   throw new Error("AI coding is temporarily unavailable. Please try again shortly.", {
     cause: new AggregateError(failures, "All configured AI providers failed."),
   });
+}
+
+export async function callAI(opts: CallOptions): Promise<string> {
+  return callAIWithFallback(opts, (response) => response);
 }
 
 export async function testAiProviderConnection(provider: "gemini" | "xai") {
@@ -321,18 +345,23 @@ export async function callGroqIfConfigured(opts: CallOptions): Promise<string | 
 }
 
 export async function callAIJson<T>(opts: Omit<CallOptions, "json">): Promise<T> {
-  const raw = await callAI({ ...opts, json: true });
-  const cleaned = raw
-    .trim()
-    .replace(/^```json\s*/i, "")
-    .replace(/^```\s*/, "")
-    .replace(/```$/, "")
-    .trim();
-  try {
-    return JSON.parse(cleaned) as T;
-  } catch {
+  return callAIWithFallback({ ...opts, json: true }, (raw) => {
+    const cleaned = raw
+      .trim()
+      .replace(/^```json\s*/i, "")
+      .replace(/^```\s*/, "")
+      .replace(/```$/, "")
+      .trim();
     const match = cleaned.match(/\{[\s\S]*\}/);
-    if (match) return JSON.parse(match[0]) as T;
-    throw new Error("AI returned non-JSON response");
-  }
+    const candidates = match && match[0] !== cleaned ? [cleaned, match[0]] : [cleaned];
+    let lastError: unknown;
+    for (const candidate of candidates) {
+      try {
+        return JSON.parse(candidate) as T;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw new Error("AI returned invalid JSON.", { cause: lastError });
+  });
 }

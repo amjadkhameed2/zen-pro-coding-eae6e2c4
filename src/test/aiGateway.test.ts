@@ -26,7 +26,7 @@ vi.mock("@/lib/key-rotation.server", () => ({
     fn(provider === "gemini" ? "gemini-test-key" : "gsk_saved_test_key"),
 }));
 
-import { callAI, testAiProviderConnection } from "@/lib/ai-gateway.server";
+import { callAI, callAIJson, testAiProviderConnection } from "@/lib/ai-gateway.server";
 
 function response(status: number, body: unknown) {
   return new Response(JSON.stringify(body), {
@@ -112,6 +112,39 @@ describe("AI provider routing and fallback", () => {
     await expect(callAI({ messages: [{ role: "user", content: "hello" }] })).rejects.toThrow(
       "AI coding is temporarily unavailable.",
     );
+  });
+
+  it("tries the secondary provider if the first returns malformed JSON", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response(200, { choices: [{ message: { content: '{"ok": true,\n unquoted: true}' } }] }),
+      )
+      .mockResolvedValueOnce(response(200, { choices: [{ message: { content: '{"ok":true}' } }] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      callAIJson<{ ok: boolean }>({ messages: [{ role: "user", content: "Return JSON" }] }),
+    ).resolves.toEqual({ ok: true });
+    expect(fetchMock.mock.calls[0]?.[0]).toContain("generativelanguage.googleapis.com");
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("https://api.groq.com/openai/v1/chat/completions");
+  });
+
+  it("returns a clean error if every provider returns malformed JSON", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          response(200, { choices: [{ message: { content: '{"ok": true,\n unquoted: true}' } }] }),
+        ),
+    );
+
+    await expect(
+      callAIJson({ messages: [{ role: "user", content: "Return JSON" }] }),
+    ).rejects.toThrow("AI returned an invalid JSON response.");
+    errorSpy.mockRestore();
   });
 
   it("shows exact provider HTTP status in admin connection diagnostics", async () => {
