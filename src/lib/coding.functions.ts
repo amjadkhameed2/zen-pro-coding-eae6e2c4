@@ -368,6 +368,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     if (turso) {
       baseFinalReport = await runFinalClaimGate(turso, fullText, baseFinalReport, {
         dosList: dosTrue ? [dosTrue] : [],
+        payer: caseRow?.payer ?? null,
       });
     }
     const storedReport = baseFinalReport as never;
