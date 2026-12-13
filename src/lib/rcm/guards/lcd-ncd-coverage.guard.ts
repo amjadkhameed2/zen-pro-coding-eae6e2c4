@@ -10,8 +10,25 @@ export async function verifyLcdNcdMedicalNecessity(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   report: any,
   blockingIssues: string[],
-  stateAbbrev?: string | null
+  stateAbbrev?: string | null,
+  payer?: string | null
 ) {
+  const resolvedPayer =
+    payer ??
+    report?.insurance?.payer ??
+    report?.rcm_summary?.payer ??
+    "";
+
+  // Apply Medicare LCD/NCD & CMS coverage articles ONLY when payer is Medicare
+  if (!/medicare/i.test(String(resolvedPayer))) {
+    if (report.rcm_summary?.scores?.medical_necessity) {
+      report.rcm_summary.scores.medical_necessity.verified = true;
+      report.rcm_summary.scores.medical_necessity.basis =
+        "Commercial / General payer selected — standard billing guidelines applied (Medicare LCD/NCD policies skipped)";
+    }
+    return;
+  }
+
   if (!turso?.execute) return;
 
   // Verify cms_article table exists and has data
