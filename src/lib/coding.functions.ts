@@ -49,7 +49,7 @@ async function openOcrFlags(caseId: string): Promise<number> {
   try {
     const { db } = await import("./config.server");
     const r = await db().from("case_documents").select("ocr_review").eq("case_id", caseId);
-    docs = (r.data ?? []) as typeof docs; // column exists only after db-upgrades/0004
+    docs = (r.data ?? []) as typeof docs;
   } catch { /* migration not applied */ }
   for (const d of docs) {
     const r = d.ocr_review as { flagged?: unknown[]; resolved?: unknown[] } | null | undefined;
@@ -60,8 +60,6 @@ async function openOcrFlags(caseId: string): Promise<number> {
 
 type Verification = { checks: import("./compliance.server").ComplianceResult; promptBlock: string };
 
-// Final deterministic checks. Medicare coverage (LCD Articles) may re-point a line to a covered diagnosis that is
-// ALREADY on the claim (the only coverage auto-fix; nothing is ever added). Everything else stays a warning/query.
 async function finalChecksWithCoverage(
   report: Record<string, unknown>,
   dos: string | null,
@@ -84,9 +82,6 @@ async function finalChecksWithCoverage(
   return { finalReport: cov.report, finalChecks: checks };
 }
 
-// Zero-AI-cost verification: CMS tables (Turso), NLM code lookups, and up to two
-// cached Jina searches (cms.gov / aapc.com) for payer/LCD context. Every part is
-// best-effort so a missing Turso/Jina setup never breaks coding.
 async function buildVerification(
   report: Record<string, unknown>,
   dateOfService: string | null,
@@ -138,10 +133,6 @@ async function saveChecks(
   } catch { /* history is best-effort */ }
 }
 
-// Compliance Validation Agent: challenges every code in a finished report
-// against NCCI PTP edits, MUE limits, CMS rules, LCD/NCD coverage, ICD-10-CM
-// official guidelines, CPT validity for the date of service and payer medical
-// policy, predicts denial risks, and automatically applies required fixes.
 async function runComplianceValidation(
   report: Record<string, unknown>,
   recordText: string,
@@ -150,8 +141,6 @@ async function runComplianceValidation(
   skipLlm = false,
 ): Promise<{ validation: ComplianceValidation; finalReport: Record<string, unknown>; fixed: boolean }> {
   if (skipLlm) {
-    // Learned memory says this exact encounter profile + code set has been paid repeatedly and the
-    // deterministic checks found no errors: skip the (costly) validation LLM pass.
     return {
       validation: { overall: "VALIDATED", payer_ruleset: "Learned paid history (validation LLM skipped)", required_changes: [] },
       finalReport: report,
@@ -179,8 +168,6 @@ async function runComplianceValidation(
       finalReport = corrected;
       fixed = true;
     } else if ((validation.required_changes ?? []).length > 0) {
-      // Fallback: one auto-fix pass through the orchestrator applying exactly
-      // the validator's required changes.
       try {
         finalReport = await callAIJson<Record<string, unknown>>({
           model: MODEL,
@@ -219,10 +206,11 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     const usable = (docs ?? []).filter((d) => d.ocr_status === "done" && d.ocr_text);
     if (usable.length === 0) throw new Error("No transcribed documents available. Run OCR first.");
 
+    const fullRawText = usable.map((d) => d.ocr_text ?? "").join("\n\n");
     const combined = usable
       .map((d, i) => `=== DOCUMENT ${i + 1}: ${d.filename} ===\n${(data.sendFullText ? d.ocr_text : d.filtered_text || d.ocr_text) ?? ""}`)
       .join("\n\n")
-      .slice(0, 200_000); // guardrail
+      .slice(0, 200_000);
 
     await context.supabase.from("cases").update({ status: "processing" }).eq("id", data.caseId);
 
@@ -230,8 +218,8 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     const privacy = await applyPrivacy(context.supabase, context.userId, data.caseId, combined);
     const aiText = privacy.deidText;
 
-    // 2. Clinical extraction (on de-identified text), then restore identifiers locally.
-    const extractedDeid = addClinicalContext(await callAIJson<Record<string, unknown>>({
+    // 2. Clinical extraction (on de-identified text), then stamp explicit provider-stated MDM & restore identifiers.
+    const extractedDeidRaw = addClinicalContext(await callAIJson<Record<string, unknown>>({
       model: MODEL,
       temperature: 0.1,
       messages: [
@@ -239,7 +227,8 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
         { role: "user", content: `MEDICAL RECORD:\n${aiText}` },
       ],
     }));
-    const extractedJson = stampDocumentedMdm(privacy.restore(extractedDeid), usable.map((d) => d.ocr_text ?? "").join("\n\n"));
+    const extractedDeid = stampDocumentedMdm(extractedDeidRaw, fullRawText);
+    const extractedJson = stampDocumentedMdm(privacy.restore(extractedDeid), fullRawText);
 
     // Get next version.
     const { data: prevExtracted } = await context.supabase
@@ -283,8 +272,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
       }
     } catch { /* best-effort */ }
 
-    // 3. Coding orchestrator — pass the case's specialty as context so the right
-    // rule set (E/M grid, site-specific codes) is applied.
+    // 3. Coding orchestrator
     const { data: caseRow } = await context.supabase
       .from("cases")
       .select("specialty, payer, date_of_service")
@@ -309,17 +297,12 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
         },
       ],
     });
-    // Deterministic corrections FIRST, so the verification block and the AI validation loop both work on the
-    // corrected claim (lesion-count codes, relevant dx pointers, in-office services). Idempotent: repeated below.
     const rawFixed = applyClaimCorrections(rawReport as never, aiText).report;
     const report = privacy.restore(rawFixed);
 
-    // 4. Compliance validation — every code is challenged against NCCI, MUE,
-    // CMS, LCD/NCD, ICD-10-CM/CPT validity for the date of service and payer
-    // rules. Required fixes are applied automatically and the corrected,
-    // validated report is what gets saved.
+    // 4. Compliance validation
     const dosTrue = (extractedJson as { encounter?: { date_of_service?: string | null } }).encounter?.date_of_service ?? caseRow?.date_of_service ?? null;
-    const fullText = usable.map((d) => d.ocr_text ?? "").join("\n\n");
+    const fullText = fullRawText;
     const ver = await buildVerification(report as unknown as Record<string, unknown>, dosTrue, caseRow?.payer ?? null, extractedJson);
 
     const turso = await getTurso().catch(() => null);
@@ -351,8 +334,6 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     const restoredReport = privacy.restore(validated.finalReport);
     const validation = privacy.restore(validated.validation);
     const fixed = validated.fixed;
-    // E/M level above what MDM/time supports is corrected downwards deterministically.
-    // Deterministic text for the rule layer = the FULL transcription (nothing is sent to an AI from here).
     const fix = applyClaimCorrections(restoredReport as never, fullText);
     const emFix = autoCorrectEm(fix.report as never, extractedJson, /medicare/i.test(caseRow?.payer ?? ""), fullText);
     const fc = await finalChecksWithCoverage(emFix.report as never, dosTrue, extractedJson, caseRow?.payer ?? null, fix);
@@ -410,8 +391,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     return { ok: true, extractedVersion: nextExtVersion, reportVersion: nextRepVersion, fixesApplied: fixed };
   });
 
-// Re-run the coding orchestrator using OCR + extracted data + current report + chat feedback,
-// then persist as a new coding_reports version so the main Coding tab updates.
+// Re-run the coding orchestrator using OCR + extracted data + current report + chat feedback
 export const recodeFromChat = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => z.object({ caseId: z.string().uuid() }).parse(d))
@@ -444,8 +424,9 @@ export const recodeFromChat = createServerFn({ method: "POST" })
     const casePayer = (caseRes.data?.payer as string | null) ?? null;
     const docs = (docsRes.data ?? []).filter((d) => d.ocr_status === "done" && d.ocr_text);
     if (docs.length === 0) throw new Error("No transcribed documents available.");
+    const fullRawText = docs.map((d) => d.ocr_text ?? "").join("\n\n");
     const combined = docs.map((d) => `=== ${d.filename} ===\n${d.filtered_text || d.ocr_text}`).join("\n\n").slice(0, 180_000);
-    const extracted = stampDocumentedMdm(extRes.data?.[0]?.data ?? null, docs.map((d) => d.ocr_text ?? "").join("\n\n"));
+    const extracted = stampDocumentedMdm(extRes.data?.[0]?.data ?? null, fullRawText);
     const currentReport = repRes.data?.[0]?.report ?? null;
     const chatTranscript = (chatRes.data ?? [])
       .map((m) => `[${m.role.toUpperCase()}]: ${m.content}`)
@@ -482,8 +463,6 @@ ${aiText.slice(0, 80_000)}`,
       ],
     });
 
-    // Validate the recoded report against payer / NCCI / CMS / LCD rules and
-    // auto-apply required fixes before saving the new version.
     const rawFixed = applyClaimCorrections(rawReport as never, aiText).report;
     const report = privacy.restore(rawFixed);
     const dosTrue = (caseRes.data?.date_of_service as string | null) ?? null;
@@ -497,7 +476,7 @@ ${aiText.slice(0, 80_000)}`,
     const restoredReport = privacy.restore(validated.finalReport);
     const validation = privacy.restore(validated.validation);
     const fixed = validated.fixed;
-    const fullText = docs.map((d) => d.ocr_text ?? "").join("\n\n");
+    const fullText = fullRawText;
     const fix = applyClaimCorrections(restoredReport as never, fullText);
     const emFix = autoCorrectEm(fix.report as never, extracted, /medicare/i.test(casePayer ?? ""), fullText);
     const fc = await finalChecksWithCoverage(emFix.report as never, dosTrue, extracted, casePayer, fix);
@@ -533,4 +512,3 @@ ${aiText.slice(0, 80_000)}`,
     });
     return { ok: true, reportVersion: nextVersion, fixesApplied: fixed };
   });
-
