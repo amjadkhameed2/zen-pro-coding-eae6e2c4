@@ -123,6 +123,18 @@ export function DocumentsPanel({
   return (
     <div className="relative space-y-4">
       {showOverlay && <ProcessingOverlay stage={code.isPending ? "coding" : "uploading"} />}
+      <input
+        ref={inputRef}
+        type="file"
+        multiple
+        accept={ACCEPT}
+        className="hidden"
+        onClick={(e) => e.stopPropagation()}
+        onChange={(e) => {
+          onFiles(e.target.files);
+          if (inputRef.current) inputRef.current.value = "";
+        }}
+      />
       <Card>
         <CardContent className="p-6">
           <div className="flex items-center justify-between gap-4">
@@ -130,8 +142,7 @@ export function DocumentsPanel({
               <h3 className="font-semibold">Upload medical records</h3>
               <p className="text-sm text-muted-foreground">PDF, images, or plain text. Text is extracted in your browser (free) — scanned pages are OCR'd automatically.</p>
             </div>
-            <input ref={inputRef} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => onFiles(e.target.files)} />
-            <Button onClick={() => setBillingModalOpen(true)} disabled={uploading}>
+            <Button type="button" onClick={() => setBillingModalOpen(true)} disabled={uploading}>
               <Upload className="mr-2 h-4 w-4" />{uploading ? "Uploading…" : "Upload"}
             </Button>
           </div>
