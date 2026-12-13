@@ -27,8 +27,8 @@ export type ProblemType =
   | "stable_chronic"
   | "stable_acute"
   | "acute_uncomplicated"
-  | "acute_uncomplicated_hospital_level" // acute uncomplicated requiring inpatient/observation care
-  | "chronic_exacerbation" // exacerbation, progression or treatment side effects
+  | "acute_uncomplicated_hospital_level"
+  | "chronic_exacerbation"
   | "undiagnosed_new_uncertain_prognosis"
   | "acute_systemic"
   | "acute_complicated_injury"
@@ -70,17 +70,11 @@ const labelProblem = (p: Problem) => `${p.label ? p.label + " - " : ""}${p.type.
 
 // -------------------------------------------------------------------- data
 export type DataInput = {
-  /** Review of prior external note(s), counted once per unique source. */
   external_notes_sources?: number;
-  /** Review of the result(s) of each unique test. */
   unique_tests_reviewed?: number;
-  /** Ordering of each unique test (review of the result is included). */
   unique_tests_ordered?: number;
-  /** Assessment requiring an independent historian. */
   independent_historian?: boolean;
-  /** Independent interpretation of a test performed by another physician/QHP (not separately reported). */
   independent_interpretation?: boolean;
-  /** Discussion of management/test interpretation with external physician/QHP/appropriate source. */
   external_discussion?: boolean;
 };
 
@@ -90,7 +84,7 @@ export function dataLevel(d: DataInput): { level: MdmLevel; why: string } {
     (d.unique_tests_reviewed ?? 0) +
     (d.unique_tests_ordered ?? 0) +
     (d.independent_historian ? 1 : 0);
-  const cat1Moderate = cat1Items >= 3; // any combination of 3
+  const cat1Moderate = cat1Items >= 3;
   const cat1Limited =
     (d.external_notes_sources ?? 0) + (d.unique_tests_reviewed ?? 0) + (d.unique_tests_ordered ?? 0) >= 2;
   const cat2 = !!d.independent_interpretation;
@@ -109,14 +103,11 @@ export function dataLevel(d: DataInput): { level: MdmLevel; why: string } {
 
 // -------------------------------------------------------------------- risk
 export type RiskInput = {
-  // moderate
   prescription_drug_management?: boolean;
   minor_surgery_with_risk_factors?: boolean;
   elective_major_surgery_no_risk_factors?: boolean;
   sdoh_limits_diagnosis_or_treatment?: boolean;
-  // low
   otc_drugs_or_minor_procedure_low_risk?: boolean;
-  // high
   drug_therapy_intensive_toxicity_monitoring?: boolean;
   elective_major_surgery_with_risk_factors?: boolean;
   emergency_major_surgery?: boolean;
@@ -163,7 +154,6 @@ const CODES: Record<EmCategory, Record<MdmLevel, string>> = {
   consult_inpatient: { straightforward: "99252", low: "99253", moderate: "99254", high: "99255" },
 };
 
-/** Minimum total physician/QHP time (minutes on the date of the encounter) per code (CPT 2024 "meet or exceed"). */
 const TIME: Record<string, number> = {
   "99202": 15, "99203": 30, "99204": 45, "99205": 60,
   "99212": 10, "99213": 20, "99214": 30, "99215": 40,
@@ -184,9 +174,8 @@ export function categoryOfCode(code: string): EmCategory | null {
   return null;
 }
 
-/** Highest level supported by total time alone. */
 export function levelByTime(category: EmCategory, minutes: number): { code: string; level: MdmLevel } | null {
-  if (category === "ed") return null; // ED codes are MDM-only
+  if (category === "ed") return null;
   const codes = CODES[category];
   let best: { code: string; level: MdmLevel } | null = null;
   for (const lvl of ORDER) {
@@ -197,7 +186,6 @@ export function levelByTime(category: EmCategory, minutes: number): { code: stri
   return best;
 }
 
-/** Prolonged services: 99417 (CPT) or G2212 (Medicare) for office; 99418 for inpatient. */
 export function prolongedService(args: {
   code: string;
   totalMinutes: number;
@@ -205,8 +193,6 @@ export function prolongedService(args: {
 }): { code: string; units: number; note: string } | null {
   const { code, totalMinutes, medicare } = args;
   if (code === "99205" || code === "99215") {
-    // CPT 99417: each 15 min beyond the minimum time of the highest level (99205: 75, 99215: 55).
-    // Medicare G2212: starts 15 min beyond the MAXIMUM time of the range (99205: 89, 99215: 69).
     const threshold = medicare ? (code === "99205" ? 89 : 69) : code === "99205" ? 75 : 55;
     if (totalMinutes < threshold) return null;
     const units = Math.floor((totalMinutes - threshold) / 15) + 1;
@@ -214,7 +200,7 @@ export function prolongedService(args: {
   }
   if (code === "99223" || code === "99233") {
     const threshold = code === "99223" ? 90 : 65;
-    if (medicare) return null; // Medicare uses G0316 with its own thresholds - verify with the MAC
+    if (medicare) return null;
     if (totalMinutes < threshold) return null;
     return { code: "99418", units: Math.floor((totalMinutes - threshold) / 15) + 1, note: `99418 starts at ${threshold} min total time.` };
   }
@@ -227,9 +213,10 @@ export type MdmInput = {
   data: DataInput;
   risk: RiskInput;
   total_time_minutes?: number | null;
-  /** Minutes inside the documented total that belong to separately reported services (procedures, ECG read, etc.). CPT: that time cannot count toward E/M time. */
   separately_reported_minutes?: number | null;
   medicare?: boolean;
+  /** Explicit MDM complexity documented by the rendering provider in the clinical note */
+  documented_mdm_level?: MdmLevel | null;
 };
 
 export type EmResult = {
@@ -252,7 +239,13 @@ export function computeEmLevel(input: MdmInput): EmResult {
   const d = dataLevel(input.data);
   const r = riskLevel(input.risk);
   const sorted = [p.level, d.level, r.level].sort((a, b) => rank(a) - rank(b));
-  const level = sorted[1]!; // median == "2 of 3 elements meet or exceed"
+  let level = sorted[1]!; // median == "2 of 3 elements meet or exceed"
+
+  // Respect explicit provider-documented MDM complexity when higher than partial grid elements
+  if (input.documented_mdm_level && rank(input.documented_mdm_level) > rank(level)) {
+    level = input.documented_mdm_level;
+  }
+
   const mdmCode = CODES[input.category][level];
 
   const rawMinutes = input.total_time_minutes ?? null;
@@ -261,7 +254,6 @@ export function computeEmLevel(input: MdmInput): EmResult {
   const byTime = minutes && minutes > 0 ? levelByTime(input.category, minutes) : null;
   const time = byTime && minutes ? { minutes, code: byTime.code, level: byTime.level } : null;
 
-  // AMA allows either MDM or time - the higher supported level is selected.
   const useTime = !!time && (TIME[time.code] ?? 0) > (TIME[mdmCode] ?? -1) && rank(time.level) > rank(level);
   const recommended = useTime
     ? { code: time!.code, basis: "time" as const }
@@ -276,7 +268,8 @@ export function computeEmLevel(input: MdmInput): EmResult {
     `Problems -> ${p.level} (${p.why})`,
     `Data -> ${d.level} (${d.why})`,
     `Risk -> ${r.level} (${r.why})`,
-    `MDM = ${level} (2 of 3 elements) -> ${mdmCode}`,
+    ...(input.documented_mdm_level ? [`Explicit documented MDM: ${input.documented_mdm_level}`] : []),
+    `MDM = ${level} -> ${mdmCode}`,
   ];
   if (carve > 0 && rawMinutes) rationale.push(`Documented total ${rawMinutes} min minus ${carve} min for separately reported services = ${minutes} min countable E/M time`);
   if (time) rationale.push(`Total time ${time.minutes} min supports ${time.code}`);
@@ -301,7 +294,6 @@ const levelRankOf = (cat: EmCategory, code: string): number => {
   return r;
 };
 
-/** Compare a reported E/M code with the deterministic result. */
 export function auditReportedEm(
   reported: string,
   result: EmResult,
