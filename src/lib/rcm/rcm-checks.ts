@@ -3,7 +3,7 @@
 import { findExcludes1Conflicts, type Excludes1Rule, BUILTIN_EXCLUDES1 } from "./icd10-excludes";
 import { checkDxGuards } from "./dx-guards";
 import { checkAddOnCodes, type AddOnRule } from "./addon-codes";
-import { computeEmLevel, auditReportedEm, categoryOfCode, type EmResult, type EmCategory, type Problem, type DataInput, type RiskInput } from "./em-mdm";
+import { computeEmLevel, auditReportedEm, categoryOfCode, type EmResult, type EmCategory, type MdmLevel, type Problem, type DataInput, type RiskInput } from "./em-mdm";
 
 export type RcmFinding = {
   severity: "error" | "warning" | "info";
@@ -18,7 +18,15 @@ type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
 const s = (v: unknown) => (v == null ? "" : String(v).trim());
 
-export type MdmInputs = { em_category?: EmCategory | null; problems?: Problem[]; data?: DataInput; risk?: RiskInput; total_time_minutes?: number | null; separately_reported_minutes?: number | null };
+export type MdmInputs = {
+  em_category?: EmCategory | null;
+  problems?: Problem[];
+  data?: DataInput;
+  risk?: RiskInput;
+  total_time_minutes?: number | null;
+  separately_reported_minutes?: number | null;
+  documented_level?: MdmLevel | null;
+};
 
 const tokens = (t: string) => new Set(t.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 3));
 
@@ -40,7 +48,16 @@ export function computeReportEm(report: Rec, extracted: unknown, medicare?: bool
   const reportedCode = s(procs[lineIndex]!["cpt"] || procs[lineIndex]!["hcpcs"]).toUpperCase();
   const category = (mdm.em_category as EmCategory | null) ?? categoryOfCode(reportedCode);
   if (!category) return null;
-  const em = computeEmLevel({ category, problems: mdm.problems ?? [], data: mdm.data ?? {}, risk: mdm.risk ?? {}, total_time_minutes: mdm.total_time_minutes ?? null, separately_reported_minutes: mdm.separately_reported_minutes ?? carveMinutesFromProcedures(procs), ...(medicare ? { medicare: true } : {}) });
+  const em = computeEmLevel({
+    category,
+    problems: mdm.problems ?? [],
+    data: mdm.data ?? {},
+    risk: mdm.risk ?? {},
+    total_time_minutes: mdm.total_time_minutes ?? null,
+    separately_reported_minutes: mdm.separately_reported_minutes ?? carveMinutesFromProcedures(procs),
+    documented_mdm_level: mdm.documented_level ?? null,
+    ...(medicare ? { medicare: true } : {}),
+  });
   return { em, audit: auditReportedEm(reportedCode, em), reportedCode, lineIndex };
 }
 
@@ -92,7 +109,16 @@ export function runRcmRules(args: {
   if (mdm && reportedEm) {
     const category = (mdm.em_category as EmCategory | null) ?? categoryOfCode(reportedEm.code);
     if (category) {
-      em = computeEmLevel({ category, problems: mdm.problems ?? [], data: mdm.data ?? {}, risk: mdm.risk ?? {}, total_time_minutes: mdm.total_time_minutes ?? null, separately_reported_minutes: mdm.separately_reported_minutes ?? carveFromText, ...(args.medicare ? { medicare: true } : {}) });
+      em = computeEmLevel({
+        category,
+        problems: mdm.problems ?? [],
+        data: mdm.data ?? {},
+        risk: mdm.risk ?? {},
+        total_time_minutes: mdm.total_time_minutes ?? null,
+        separately_reported_minutes: mdm.separately_reported_minutes ?? carveFromText,
+        documented_mdm_level: mdm.documented_level ?? null,
+        ...(args.medicare ? { medicare: true } : {}),
+      });
       emAudit = auditReportedEm(reportedEm.code, em);
       const docLevel = isRec(args.extracted) && isRec(args.extracted["mdm_inputs"]) ? s((args.extracted["mdm_inputs"] as Rec)["documented_level"]) : "";
       const held = emAudit.status === "upcoded" && /^(moderate|high)$/.test(docLevel) && heldByStatement(reportedEm.code, docLevel);
@@ -111,8 +137,7 @@ export function runRcmRules(args: {
     findings.push({ severity: "info", area: "em_level", code: reportedEm.code, message: "E/M level could not be audited deterministically: no structured MDM inputs were extracted." });
   }
 
-  // 4. Clinical-context conflicts: a coded diagnosis that the deterministic context
-  // layer says must NOT be coded as an active disease in this setting.
+  // 4. Clinical-context conflicts
   const assessment = isRec(args.extracted) && Array.isArray(args.extracted["assessment"]) ? (args.extracted["assessment"] as unknown[]).filter(isRec) : [];
   for (const a of assessment) {
     const action = s(a["coding_action"]);
