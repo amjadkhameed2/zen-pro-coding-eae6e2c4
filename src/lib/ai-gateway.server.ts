@@ -119,9 +119,15 @@ async function callGrok(opts: CallOptions): Promise<string> {
 
     for (const model of modelsToTry) {
       try {
-        const body: Record<string, unknown> = { model, messages: opts.messages };
+                const safeMessages =
+          opts.json && !JSON.stringify(opts.messages).toLowerCase().includes("json")
+            ? [{ role: "system" as const, content: "Respond strictly in valid JSON format." }, ...opts.messages]
+            : opts.messages;
+
+        const body: Record<string, unknown> = { model, messages: safeMessages };
         if (opts.json) body["response_format"] = { type: "json_object" };
         if (opts.temperature !== undefined) body["temperature"] = opts.temperature;
+
 
         const res = await fetch(endpoint, {
           method: "POST",
