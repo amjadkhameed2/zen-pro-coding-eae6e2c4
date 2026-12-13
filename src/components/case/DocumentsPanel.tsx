@@ -13,6 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { updateCasePayer } from "@/lib/cases.functions";
 import { runCodingPipeline } from "@/lib/coding.functions";
 import { PAYER_OPTIONS } from "@/lib/payerOptions";
+import { PreUploadBillingModal, type BillingContextSelection } from "@/components/PreUploadBillingModal";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
@@ -49,6 +50,7 @@ export function DocumentsPanel({
   const updatePayerFn = useServerFn(updateCasePayer);
   const [uploading, setUploading] = useState(false);
   const [sendFullText, setSendFullText] = useState(false);
+  const [billingModalOpen, setBillingModalOpen] = useState(false);
   const ocrQueue = useOcrQueue((args) => saveOcrFn({ data: args }), () => onChanged());
   const [openDocId, setOpenDocId] = useState<string | null>(null);
   const [payer, setPayer] = useState<string>(payerProp ?? "");
@@ -60,7 +62,6 @@ export function DocumentsPanel({
     onError: (e: Error) => toast.error(e.message),
   });
 
-  // Retry: re-download the stored original and push it through the in-browser queue again.
   const retryOcr = useMutation({
     mutationFn: async (doc: Doc) => {
       const { url, mime_type, filename } = await urlFn({ data: { documentId: doc.id } });
@@ -108,7 +109,6 @@ export function DocumentsPanel({
         jobs.push({ documentId: reg.id, file });
       }
       onChanged();
-      // All files are queued; the browser OCRs them one at a time.
       ocrQueue.enqueue(jobs);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Upload failed");
@@ -131,13 +131,23 @@ export function DocumentsPanel({
               <p className="text-sm text-muted-foreground">PDF, images, or plain text. Text is extracted in your browser (free) — scanned pages are OCR'd automatically.</p>
             </div>
             <input ref={inputRef} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => onFiles(e.target.files)} />
-            <Button onClick={() => inputRef.current?.click()} disabled={uploading}>
+            <Button onClick={() => setBillingModalOpen(true)} disabled={uploading}>
               <Upload className="mr-2 h-4 w-4" />{uploading ? "Uploading…" : "Upload"}
             </Button>
           </div>
         </CardContent>
       </Card>
 
+      <PreUploadBillingModal
+        open={billingModalOpen}
+        onClose={() => setBillingModalOpen(false)}
+        onConfirm={(selection: BillingContextSelection) => {
+          setBillingModalOpen(false);
+          setPayer(selection.payerName);
+          setPayerMut.mutate(selection.payerName);
+          setTimeout(() => inputRef.current?.click(), 50);
+        }}
+      />
 
       <OcrQueueCard items={ocrQueue.items} onClear={ocrQueue.clearFinished} />
 
@@ -180,7 +190,6 @@ export function DocumentsPanel({
         detailFn={detailFn}
       />
 
-
       <Card className={readyForCoding ? "border-primary/40 bg-primary/5" : ""}>
         <CardContent className="flex flex-wrap items-center justify-between gap-4 p-6">
           <div className="min-w-[240px] flex-1">
@@ -202,12 +211,14 @@ export function DocumentsPanel({
               </SelectTrigger>
               <SelectContent>
                 {PAYER_OPTIONS.map((p) => (
-                  <SelectItem key={p} value={p}>{p}</SelectItem>
+                  <SelectItem key={p} value={p}>
+                    {p === "General" ? "General (All Commercial Payers)" : p}
+                  </SelectItem>
                 ))}
               </SelectContent>
             </Select>
             <p className="mt-1 text-[11px] text-muted-foreground">
-              Payer SOPs, LCD/NCD and medical policy are checked as of today.
+              Medicare plans check LCD/NCD articles; Commercial / General uses standard billing guidelines.
             </p>
           </div>
           <div className="flex w-full items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3 py-2 sm:w-60">
@@ -327,7 +338,6 @@ function DocumentDetailDialog({
   );
 }
 
-
 function ProcessingOverlay({ stage }: { stage: "uploading" | "coding" }) {
   const config = {
     uploading: { title: "Uploading documents", desc: "Sending files to secure storage…", icon: Upload },
@@ -357,7 +367,6 @@ function ProcessingOverlay({ stage }: { stage: "uploading" | "coding" }) {
     </div>
   );
 }
-
 
 const STAGE_LABEL: Record<QueueItem["stage"], string> = {
   pending: "Pending",
