@@ -46,6 +46,7 @@ import {
   getIntegrationConfig,
   saveIntegrationConfig,
   testTursoConnection,
+  testAiConnections,
 } from "@/lib/admin.functions";
 import { applyUpgradePack, listUpgradePacks, rollbackUpgradePack, testFreeApis } from "@/lib/upgrade.functions";
 import { supabase } from "@/integrations/supabase/client";
@@ -73,11 +74,11 @@ const META: Record<
     link: "https://jina.ai/?sui=apikey",
   },
   xai: {
-    title: "xAI Grok API keys",
-    hint: "Used as the AI model when AI_PROVIDER=xai, or automatically as a fallback when all Gemini keys are exhausted. Keys from console.x.ai. Model defaults to grok-4 (override with the XAI_MODEL secret).",
+    title: "GroqCloud / xAI API keys",
+    hint: "GroqCloud keys starting with gsk_ use Groq Llama models; xAI keys use Grok. This provider is also the automatic fallback when Gemini fails.",
     icon: Zap,
-    placeholder: "xai-…",
-    link: "https://console.x.ai",
+    placeholder: "gsk_… or xai-…",
+    link: "https://console.groq.com/keys",
   },
   umls: {
     title: "UMLS / SNOMED CT API key (NLM, free)",
@@ -100,6 +101,7 @@ export function AdminIntegrations() {
     <div className="space-y-6">
       <KeyManager provider="gemini" />
       <KeyManager provider="xai" />
+      <AiConnectionTester />
       <KeyManager provider="jina" />
       <KeyManager provider="umls" />
       <KeyManager provider="openfda" />
@@ -107,6 +109,51 @@ export function AdminIntegrations() {
       <UpgradePacks />
       <TursoSettings />
     </div>
+  );
+}
+
+function AiConnectionTester() {
+  const testFn = useServerFn(testAiConnections);
+  const test = useMutation({ mutationFn: () => testFn(), onError: (e: Error) => toast.error(e.message) });
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Zap className="h-5 w-5 text-primary" /> AI provider diagnostics
+        </CardTitle>
+        <p className="text-xs text-muted-foreground">
+          Sends a small JSON test request to the configured Gemini and GroqCloud/xAI providers. API keys are never displayed.
+        </p>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <Button size="sm" variant="outline" onClick={() => test.mutate()} disabled={test.isPending}>
+          {test.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Zap className="mr-2 h-4 w-4" />}
+          Test connection
+        </Button>
+        {test.data && (
+          <ul className="space-y-2">
+            {test.data.map((result) => (
+              <li
+                key={result.provider}
+                className={`rounded-md border p-3 text-sm ${result.ok ? "border-primary/30 bg-primary/5" : "border-destructive/30 bg-destructive/5"}`}
+              >
+                <div className="flex items-start gap-2">
+                  {result.ok ? (
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+                  ) : (
+                    <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+                  )}
+                  <div>
+                    <span className="font-medium">{result.provider}: </span>
+                    <span>{result.message}</span>
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -196,7 +243,11 @@ function KeyManager({ provider }: { provider: Provider }) {
             No keys yet.{" "}
             {provider === "gemini"
               ? "AI coding will not run until you add at least one Gemini key."
-              : "Live guideline search is skipped until you add a Jina key."}
+              : provider === "xai"
+                ? "AI fallback will not be available until you add a GroqCloud or xAI key."
+                : provider === "jina"
+                  ? "Live guideline search is skipped until you add a Jina key."
+                  : "This integration is unavailable until you add a key."}
           </p>
         ) : (
           <ul className="divide-y">
@@ -500,8 +551,9 @@ function TursoSettings() {
               id="g-model"
               value={modelValue}
               onChange={(e) => setModel(e.target.value)}
-              placeholder="gemini-2.5-flash"
+              placeholder="gemini-3.5-flash-lite, gemini-2.5-flash, gemini-2.0-flash"
             />
+            <p className="text-xs text-muted-foreground">Optional fallback order; separate model names with commas.</p>
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="c-state">Default state for Medicare coverage check (2 letters)</Label>
@@ -526,7 +578,7 @@ function TursoSettings() {
             )}
           </Button>
           <Button variant="outline" disabled={test.isPending} onClick={() => test.mutate()}>
-            {test.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Test connection"}
+            {test.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Test database connection"}
           </Button>
           {cfg?.turso_token_set && (
             <Button variant="ghost" size="sm" onClick={() => save.mutate(true)}>

@@ -8,8 +8,6 @@ const GEMINI_URL = ["https:", "", "generativelanguage" + ".googleapis.com", "v1b
 const GROQ_URL = ["https:", "", "api" + ".groq.com", "openai", "v1", "chat", "completions"].join("/");
 const XAI_URL = ["https:", "", "api" + ".x.ai", "v1", "chat", "completions"].join("/");
 
-
-
 const GROQ_CODE_LOOKUP_MODEL = "openai/gpt-oss-120b";
 export const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_XAI_MODEL = "grok-4";
@@ -27,6 +25,7 @@ const FREE_GROQ_MODELS = [
   "llama-3.3-70b-versatile",
   "meta-llama/llama-4-scout-17b-16e-instruct",
 ];
+const GROQ_MODELS = FREE_GROQ_MODELS;
 
 export type ChatMessage = {
   role: "system" | "user" | "assistant";
@@ -59,107 +58,158 @@ async function getGeminiModelList(optModel?: string): Promise<string[]> {
   return Array.from(new Set(combined));
 }
 
-async function callGemini(opts: CallOptions): Promise<string> {
-  const modelsToTry = await getGeminiModelList(opts.model);
-  let lastErr: unknown = null;
+type ModelResponse = { model: string; content: string };
 
-  for (const model of modelsToTry) {
+class ProviderRequestError extends Error {
+  constructor(
+    message: string,
+    readonly provider: "Gemini" | "GroqCloud" | "xAI",
+    readonly model: string,
+    readonly status?: number,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+}
+
+function jsonSafeMessages(messages: ChatMessage[]): ChatMessage[] {
+  const includesJson = messages.some((message) => {
+    if (typeof message.content === "string") return /\bjson\b/i.test(message.content);
+    return message.content.some((part) => part.type === "text" && /\bjson\b/i.test(part.text));
+  });
+  return includesJson
+    ? messages
+    : [...messages, { role: "system", content: "Respond with valid JSON only." }];
+}
+
+function requestMessages(opts: CallOptions): ChatMessage[] {
+  return opts.json ? jsonSafeMessages(opts.messages) : opts.messages;
+}
+
+async function postChatCompletion(args: {
+  provider: "Gemini" | "GroqCloud" | "xAI";
+  url: string;
+  key: string;
+  model: string;
+  opts: CallOptions;
+  messages?: ChatMessage[];
+}): Promise<string> {
+  const body: Record<string, unknown> = {
+    model: args.model,
+    messages: args.messages ?? requestMessages(args.opts),
+  };
+  if (args.opts.json) body["response_format"] = { type: "json_object" };
+  if (args.opts.temperature !== undefined) body["temperature"] = args.opts.temperature;
+  let res: Response;
+  try {
+    res = await fetch(args.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${args.key}` },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    throw new ProviderRequestError(
+      `${args.provider} request failed: ${error instanceof Error ? error.message : String(error)}`,
+      args.provider,
+      args.model,
+      undefined,
+      { cause: error },
+    );
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    const detail = text.slice(0, 500);
+    if (
+      args.provider === "Gemini" &&
+      (res.status === 429 ||
+        res.status === 401 ||
+        (res.status === 403 && /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(text)) ||
+        (res.status === 400 && /API key not valid|API_KEY_INVALID/i.test(text)))
+    ) {
+      throw new KeyExhaustedError(res.status, detail);
+    }
+    if (
+      args.provider !== "Gemini" &&
+      (res.status === 429 ||
+        res.status === 401 ||
+        (res.status === 403 && /credit|quota|limit|key/i.test(text)))
+    ) {
+      throw new KeyExhaustedError(res.status, detail);
+    }
+    throw new ProviderRequestError(
+      `${args.provider} model ${args.model} returned HTTP ${res.status}: ${detail}`,
+      args.provider,
+      args.model,
+      res.status,
+    );
+  }
+  const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+  return json.choices?.[0]?.message?.content ?? "";
+}
+
+async function geminiModels(opts: CallOptions): Promise<string[]> {
+  return getGeminiModelList(opts.model);
+}
+
+async function callGeminiDetailed(opts: CallOptions): Promise<ModelResponse> {
+  const models = await geminiModels(opts);
+  const failures: Error[] = [];
+  for (const model of models) {
     try {
-      const body: Record<string, unknown> = { model, messages: opts.messages };
-      if (opts.json) body["response_format"] = { type: "json_object" };
-      if (opts.temperature !== undefined) body["temperature"] = opts.temperature;
-
-      return await withProviderKey("gemini", async (key) => {
-        const res = await fetch(GEMINI_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-          body: JSON.stringify(body),
-        });
-        if (!res.ok) {
-          const text = await res.text();
-          const quota = /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(text);
-          if (
-            res.status === 429 ||
-            (res.status === 403 && quota) ||
-            res.status === 401 ||
-            (res.status === 400 && /API key not valid|API_KEY_INVALID/i.test(text))
-          ) {
-            throw new KeyExhaustedError(res.status, text.slice(0, 200));
-          }
-          throw new Error(`Gemini (${model}) error ${res.status}: ${text.slice(0, 300)}`);
-        }
-        const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-        return json.choices?.[0]?.message?.content ?? "";
-      });
-    } catch (err) {
-      lastErr = err;
-      const msg = err instanceof Error ? err.message : "";
-      // Try next Gemini model if 503 (overloaded), 404 (deprecated model), or 429 (rate-limit)
-      if (/503|404|429|UNAVAILABLE|overloaded|not found|high demand/i.test(msg)) {
-        continue;
-      }
-      throw err;
+      const content = await withProviderKey("gemini", async (key) =>
+        postChatCompletion({ provider: "Gemini", url: GEMINI_URL, key, model, opts }),
+      );
+      return { model, content };
+    } catch (error) {
+      failures.push(error instanceof Error ? error : new Error(String(error)));
     }
   }
+  throw new AggregateError(failures, `Gemini models failed: ${models.join(", ")}`);
+}
 
-  throw lastErr instanceof Error ? lastErr : new Error("All Gemini models unavailable");
+async function callGemini(opts: CallOptions): Promise<string> {
+  return (await callGeminiDetailed(opts)).content;
+}
+
+async function callGrokDetailed(opts: CallOptions): Promise<ModelResponse> {
+  const configuredXaiModel = (await getConfig("xai_model", "XAI_MODEL")) || DEFAULT_XAI_MODEL;
+  let usedModel = configuredXaiModel;
+  const content = await withProviderKey("xai", async (key) => {
+    const isGroqKey = key.startsWith("gsk_");
+    const provider = isGroqKey ? "GroqCloud" : "xAI";
+    const url = isGroqKey ? GROQ_URL : XAI_URL;
+    const models = isGroqKey ? GROQ_MODELS : [configuredXaiModel];
+    const failures: Error[] = [];
+    for (const model of models) {
+      usedModel = model;
+      try {
+        return await postChatCompletion({ provider, url, key, model, opts });
+      } catch (error) {
+        const failure = error instanceof Error ? error : new Error(String(error));
+        failures.push(failure);
+      }
+    }
+    const exhausted = [...failures].reverse().find((error) => error instanceof KeyExhaustedError);
+    if (exhausted instanceof KeyExhaustedError) throw exhausted;
+    throw new AggregateError(failures, `${provider} models failed: ${models.join(", ")}`);
+  });
+  return { model: usedModel, content };
 }
 
 async function callGrok(opts: CallOptions): Promise<string> {
-  const configuredXaiModel = await getConfig("xai_model", "XAI_MODEL");
-
-  return withProviderKey("xai", async (key) => {
-    const isGroqKey = key.trim().startsWith("gsk_");
-    const endpoint = isGroqKey ? GROQ_URL : XAI_URL;
-    const modelsToTry = isGroqKey
-      ? FREE_GROQ_MODELS
-      : [configuredXaiModel || DEFAULT_XAI_MODEL];
-
-    let lastErr: unknown = null;
-
-    for (const model of modelsToTry) {
-      try {
-                const safeMessages =
-          opts.json && !JSON.stringify(opts.messages).toLowerCase().includes("json")
-            ? [{ role: "system" as const, content: "Respond strictly in valid JSON format." }, ...opts.messages]
-            : opts.messages;
-
-        const body: Record<string, unknown> = { model, messages: safeMessages };
-        if (opts.json) body["response_format"] = { type: "json_object" };
-        if (opts.temperature !== undefined) body["temperature"] = opts.temperature;
-
-
-        const res = await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-          body: JSON.stringify(body),
-        });
-        if (!res.ok) {
-          const text = await res.text();
-          if (res.status === 429 || res.status === 401 || (res.status === 403 && /credit|quota|limit|key/i.test(text))) {
-            throw new KeyExhaustedError(res.status, text.slice(0, 200));
-          }
-          throw new Error(`${isGroqKey ? "Groq" : "xAI"} (${model}) error ${res.status}: ${text.slice(0, 300)}`);
-        }
-        const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-        return json.choices?.[0]?.message?.content ?? "";
-      } catch (err) {
-        lastErr = err;
-        const msg = err instanceof Error ? err.message : "";
-        if (/503|404|429|overloaded|decommissioned/i.test(msg)) continue;
-        throw err;
-      }
-    }
-
-    throw lastErr instanceof Error ? lastErr : new Error("Grok/Groq provider unavailable");
-  });
+  return (await callGrokDetailed(opts)).content;
 }
 
-const hasKeys = async (p: "gemini" | "xai", env: string) => {
-  if (process.env[env]) return true;
+const hasKeys = async (p: "gemini" | "xai", envs: string[]) => {
+  if (envs.some((env) => process.env[env])) return true;
   try {
     const { db } = await import("./config.server");
-    const r = await db().from("api_keys").select("id").eq("provider", p).eq("is_active", true).limit(1);
+    const r = await db()
+      .from("api_keys")
+      .select("id")
+      .eq("provider", p)
+      .eq("is_active", true)
+      .limit(1);
     return (r.data ?? []).length > 0;
   } catch {
     return false;
@@ -168,26 +218,72 @@ const hasKeys = async (p: "gemini" | "xai", env: string) => {
 
 /** Provider order: tries all Gemini models first, then automatically falls back to Groq/xAI on ANY outage (503, 404, 429). */
 export async function callAI(opts: CallOptions): Promise<string> {
-  const pref = ((await getConfig("ai_provider", "AI_PROVIDER")) || "gemini").toLowerCase() === "xai" ? "xai" : "gemini";
+  const pref =
+    ((await getConfig("ai_provider", "AI_PROVIDER")) || "gemini").toLowerCase() === "xai"
+      ? "xai"
+      : "gemini";
   const order = pref === "xai" ? (["xai", "gemini"] as const) : (["gemini", "xai"] as const);
-  let firstErr: unknown = null;
-
+  const failures: Error[] = [];
   for (const [i, p] of order.entries()) {
-    if (i > 0 && !(await hasKeys(p, p === "xai" ? "XAI_API_KEY" : "GEMINI_API_KEY"))) break;
+    if (
+      i > 0 &&
+      !(await hasKeys(p, p === "xai" ? ["XAI_API_KEY", "GROQ_API_KEY"] : ["GEMINI_API_KEY"]))
+    ) {
+      continue;
+    }
     try {
       return await (p === "xai" ? callGrok(opts) : callGemini(opts));
-    } catch (e) {
-      firstErr ??= e;
-      const msg = e instanceof Error ? e.message : "";
-      // Fall back to secondary provider on 503, 404, 429, quota, network, or key errors
-      if (!/No active|rate-limited or invalid|API keys are|503|404|405|429|UNAVAILABLE|high demand|fetch failed|timeout/i.test(msg)) {
-        throw e;
-      }
+    } catch (error) {
+      failures.push(error instanceof Error ? error : new Error(String(error)));
     }
   }
 
-  console.error("[AI Fallback Exhausted]:", firstErr);
-  throw new Error("Something wrong happened, please contact admin.");
+  throw new Error("AI coding is temporarily unavailable. Please try again shortly.", {
+    cause: new AggregateError(failures, "All configured AI providers failed."),
+  });
+}
+
+export async function testAiProviderConnection(provider: "gemini" | "xai") {
+  const opts: CallOptions = {
+    json: true,
+    temperature: 0,
+    messages: [{ role: "user", content: 'Return a JSON object with {"connection":"ok"}.' }],
+  };
+  try {
+    const result =
+      provider === "gemini" ? await callGeminiDetailed(opts) : await callGrokDetailed(opts);
+    return {
+      provider: provider === "gemini" ? "Gemini" : "GroqCloud / xAI",
+      ok: true,
+      model: result.model,
+      message: `Connected successfully using ${result.model}.`,
+    };
+  } catch (error) {
+    const details = flattenErrors(error, provider === "gemini" ? "Gemini" : "GroqCloud / xAI");
+    return {
+      provider: provider === "gemini" ? "Gemini" : "GroqCloud / xAI",
+      ok: false,
+      model: null,
+      message: details.length
+        ? details.join(" | ")
+        : error instanceof Error
+          ? error.message
+          : String(error),
+    };
+  }
+}
+
+function flattenErrors(error: unknown, provider: "Gemini" | "GroqCloud / xAI"): string[] {
+  if (error instanceof ProviderRequestError) return [error.message];
+  if (error instanceof KeyExhaustedError) {
+    return [
+      `${provider} API key request failed${error.status ? ` with HTTP ${error.status}` : ""}: ${error.message}`,
+    ];
+  }
+  if (error instanceof AggregateError)
+    return error.errors.flatMap((item) => flattenErrors(item, provider));
+  if (error instanceof Error && error.cause) return flattenErrors(error.cause, provider);
+  return [];
 }
 
 /** Use Groq only for code-reference lookups that contain no case record text. */
@@ -197,7 +293,7 @@ export async function callGroqIfConfigured(opts: CallOptions): Promise<string | 
 
   const body: Record<string, unknown> = {
     model: GROQ_CODE_LOOKUP_MODEL,
-    messages: opts.messages,
+    messages: requestMessages(opts),
   };
   if (opts.json) body["response_format"] = { type: "json_object" };
   if (opts.temperature !== undefined) body["temperature"] = opts.temperature;

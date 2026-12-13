@@ -3,6 +3,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { writeAudit } from "./audit.functions";
+import { testAiProviderConnection } from "./ai-gateway.server";
 
 // Admin-only. All writes go through the caller's own client, so the RLS
 // policies (has_role admin) are the real enforcement; this check just gives a
@@ -195,7 +196,11 @@ export const saveIntegrationConfig = createServerFn({ method: "POST" })
     if (data.clear_turso_token) push("turso_auth_token", null);
     else if (data.turso_auth_token) push("turso_auth_token", data.turso_auth_token);
     if (data.gemini_model !== undefined) push("gemini_model", data.gemini_model || null);
-    if (data.coverage_default_state !== undefined) push("coverage_default_state", data.coverage_default_state ? data.coverage_default_state.toUpperCase() : null);
+    if (data.coverage_default_state !== undefined)
+      push(
+        "coverage_default_state",
+        data.coverage_default_state ? data.coverage_default_state.toUpperCase() : null,
+      );
     if (rows.length > 0) {
       const { error } = await tbl(context.supabase, "system_config").upsert(rows);
       if (error) throw new Error(error.message);
@@ -214,6 +219,17 @@ export const testTursoConnection = createServerFn({ method: "POST" })
     invalidateConfig();
     const { testTurso } = await import("./turso.server");
     return testTurso();
+  });
+
+export const testAiConnections = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    await assertAdmin(context.supabase, context.userId);
+    const [gemini, grok] = await Promise.all([
+      testAiProviderConnection("gemini"),
+      testAiProviderConnection("xai"),
+    ]);
+    return [gemini, grok];
   });
 
 /** Lets any signed-in user's UI know whether CMS checks are live (no secrets returned). */

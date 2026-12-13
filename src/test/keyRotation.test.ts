@@ -93,4 +93,10 @@ describe("withProviderKey", () => {
       }),
     ).rejects.toThrow(/All gemini API keys/);
   });
+
+  it("uses a saved GroqCloud gsk key from the xai provider pool", async () => {
+    rows.length = 0;
+    rows.push({ ...mk("groq", 0), provider: "xai", api_key: "gsk_saved_key" });
+    await expect(withProviderKey("xai", async (key) => key)).resolves.toBe("gsk_saved_key");
+  });
 });

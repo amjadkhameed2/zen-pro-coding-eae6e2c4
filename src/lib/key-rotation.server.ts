@@ -17,8 +17,20 @@ export class KeyExhaustedError extends Error {
 
 type KeyRow = { id: string; api_key: string; label: string };
 
-const ENV_FALLBACK: Record<Provider, string> = { gemini: "GEMINI_API_KEY", jina: "JINA_API_KEY", umls: "UMLS_API_KEY", openfda: "OPENFDA_API_KEY", xai: "XAI_API_KEY" };
-const PROVIDER_LABEL: Record<Provider, string> = { gemini: "Gemini", jina: "Jina", umls: "UMLS (NLM)", openfda: "openFDA", xai: "xAI Grok" };
+const ENV_FALLBACK: Record<Provider, string[]> = {
+  gemini: ["GEMINI_API_KEY"],
+  jina: ["JINA_API_KEY"],
+  umls: ["UMLS_API_KEY"],
+  openfda: ["OPENFDA_API_KEY"],
+  xai: ["XAI_API_KEY", "GROQ_API_KEY"],
+};
+const PROVIDER_LABEL: Record<Provider, string> = {
+  gemini: "Gemini",
+  jina: "Jina",
+  umls: "UMLS (NLM)",
+  openfda: "openFDA",
+  xai: "xAI Grok",
+};
 const COOLDOWN_429_MS = 2 * 60_000; // per-minute free-tier limit
 const COOLDOWN_QUOTA_MS = 60 * 60_000; // daily quota / bad key
 
@@ -53,18 +65,18 @@ export async function withProviderKey<T>(
   fn: (key: string) => Promise<T>,
 ): Promise<T> {
   const keys = await loadKeys(provider);
-  const envKey = process.env[ENV_FALLBACK[provider]];
+  const envKeys = ENV_FALLBACK[provider]
+    .map((name) => ({ name, key: process.env[name] }))
+    .filter((entry): entry is { name: string; key: string } => !!entry.key);
   const candidates: Array<{ id: string | null; key: string; label: string }> = [
     ...keys.map((k) => ({ id: k.id, key: k.api_key, label: k.label })),
-    ...(envKey ? [{ id: null, key: envKey, label: `env:${ENV_FALLBACK[provider]}` }] : []),
+    ...envKeys.map(({ name, key }) => ({ id: null, key, label: `env:${name}` })),
   ];
   if (candidates.length === 0) {
-    throw new Error(
-      `No active ${PROVIDER_LABEL[provider]} API key. Add one in Admin → API Keys.`,
-    );
+    throw new Error(`No active ${PROVIDER_LABEL[provider]} API key. Add one in Admin → API Keys.`);
   }
 
-  let lastErr: Error | null = null;
+  let lastErr: KeyExhaustedError | null = null;
   for (const c of candidates) {
     try {
       const out = await fn(c.key);
@@ -103,7 +115,10 @@ export async function withProviderKey<T>(
       throw e; // non-key errors (bad request, network) are not retried with another key
     }
   }
-  throw new Error(
-    `All ${provider} API keys are rate-limited or invalid (${lastErr?.message ?? "no details"}). Add more keys in Admin → API Keys or retry shortly.`,
+  throw new KeyExhaustedError(
+    lastErr?.status ?? 0,
+    `All ${provider} API keys are rate-limited or invalid${
+      lastErr?.status ? ` (HTTP ${lastErr.status})` : ""
+    } (${lastErr?.message ?? "no details"}). Add more keys in Admin → API Keys or retry shortly.`,
   );
 }
