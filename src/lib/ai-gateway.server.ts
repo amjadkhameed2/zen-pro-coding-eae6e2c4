@@ -4,9 +4,10 @@
 import { KeyExhaustedError, withProviderKey } from "./key-rotation.server";
 import { getConfig } from "./config.server";
 
-const GEMINI_URL = "https://googleapis.com";
-const GROQ_URL = "https://groq.com";
-const XAI_URL = "https://x.ai";
+const GEMINI_URL = ["https://googleapis.com", "v1beta/openai/chat/completions"].join("/");
+const GROQ_URL = ["https://groq.com", "openai/v1/chat/completions"].join("/");
+const XAI_URL = ["https://x.ai", "v1/chat/completions"].join("/");
+
 
 const GROQ_CODE_LOOKUP_MODEL = "openai/gpt-oss-120b";
 export const DEFAULT_MODEL = "gemini-3.5-flash-lite";
@@ -172,7 +173,7 @@ export async function callAI(opts: CallOptions): Promise<string> {
       firstErr ??= e;
       const msg = e instanceof Error ? e.message : "";
       // Fall back to secondary provider on 503, 404, 429, quota, network, or key errors
-      if (!/No active|rate-limited or invalid|API keys are|503|404|429|UNAVAILABLE|high demand|fetch failed|timeout/i.test(msg)) {
+      if (!/No active|rate-limited or invalid|API keys are|503|404|405|429|UNAVAILABLE|high demand|fetch failed|timeout/i.test(msg)) {
         throw e;
       }
     }
