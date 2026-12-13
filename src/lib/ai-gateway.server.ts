@@ -30,8 +30,8 @@ const FREE_GEMINI_FALLBACKS = [
   "gemini-2.0-flash",
 ];
 
-// Free Groq models (used automatically when key starts with "gsk_")
-const FREE_GROQ_MODELS = ["llama-3.3-70b-versatile", "meta-llama/llama-4-scout-17b-16e-instruct"];
+// Active Free Groq models (used automatically when key starts with "gsk_")
+const FREE_GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 const GROQ_MODELS = FREE_GROQ_MODELS;
 
 export type ChatMessage = {
@@ -308,7 +308,7 @@ function flattenErrors(error: unknown, provider: "Gemini" | "GroqCloud / xAI"): 
   if (error instanceof ProviderRequestError) return [error.message];
   if (error instanceof KeyExhaustedError) {
     return [
-      `${provider} API key request failed${error.status ? ` with HTTP ${error.status}` : ""}: ${error.message}`,
+      `${provider} API key request failed${error.status ? ` with HTTP \${error.status}` : ""}: ${error.message}`,
     ];
   }
   if (error instanceof AggregateError)
