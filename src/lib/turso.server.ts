@@ -27,15 +27,30 @@ export async function testTurso(): Promise<{
   if (!c) return { ok: false, message: "Turso credentials not set." };
   try {
     const tables: Record<string, number | null> = {};
+    const failures: string[] = [];
     for (const t of ["cpt_codes", "ncci_ptp_edits", "ncci_mue_limits", "hcpcs_codes"]) {
       try {
         const r = await c.execute(`SELECT COUNT(*) AS n FROM ${t}`);
         tables[t] = Number(r.rows[0]?.["n"] ?? 0);
-      } catch {
-        tables[t] = null; // table missing
+      } catch (error) {
+        tables[t] = null;
+        failures.push(`${t}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    return { ok: true, message: "Connected.", tables };
+    if (Object.values(tables).every((count) => count === null)) {
+      return {
+        ok: false,
+        message: failures[0] ?? "Turso did not return any CMS tables.",
+        tables,
+      };
+    }
+    return {
+      ok: true,
+      message: failures.length
+        ? `Connected with table errors: ${failures.join("; ")}`
+        : "Connected.",
+      tables,
+    };
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : String(e) };
   }

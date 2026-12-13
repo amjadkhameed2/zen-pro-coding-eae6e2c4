@@ -23,6 +23,62 @@ export async function runFinalClaimGate(
   sourceNote: string,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   rawReport: any,
+  meta?: { dob?: string; dosList?: string[] },
+) {
+  try {
+    return await runFinalClaimGateWithTurso(turso, sourceNote, rawReport, meta);
+  } catch (error) {
+    console.error("[Final claim gate] CMS/Turso checks failed:", error);
+    const report = structuredClone(rawReport);
+    const warning =
+      "CMS reference database checks could not complete. Verify the Turso connection before billing.";
+
+    const recommendation =
+      report.final_recommendation && typeof report.final_recommendation === "object"
+        ? report.final_recommendation
+        : {};
+    report.final_recommendation = {
+      ...recommendation,
+      verdict: "FIX_REQUIRED",
+      ai_verdict: "FIX_REQUIRED",
+      missing_items: [
+        ...(Array.isArray(recommendation.missing_items) ? recommendation.missing_items : []),
+        warning,
+      ],
+      statement: warning,
+    };
+    if (report.compliance_validation) {
+      const requiredChanges = report.compliance_validation.required_changes;
+      report.compliance_validation.overall = "FIX_REQUIRED";
+      report.compliance_validation.required_changes = [
+        ...(Array.isArray(requiredChanges) ? requiredChanges : []),
+        warning,
+      ];
+    }
+    const review = report.rcm_summary?.review;
+    if (review && typeof review === "object") {
+      review.verdict = "FIX_FIRST";
+      review.reasons = [...(Array.isArray(review.reasons) ? review.reasons : []), warning];
+      review.findings = [
+        ...(Array.isArray(review.findings) ? review.findings : []),
+        {
+          severity: "info",
+          area: "cms",
+          message: warning,
+          suggestion: "Ask an administrator to check Admin → Integrations → Test database connection.",
+        },
+      ];
+    }
+    return report;
+  }
+}
+
+async function runFinalClaimGateWithTurso(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  turso: any,
+  sourceNote: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  rawReport: any,
   meta?: { dob?: string; dosList?: string[] }
 ) {
   const report = structuredClone(rawReport);
