@@ -290,7 +290,7 @@ export function reviewClaim(a: ReviewInput): ClaimReview {
 // ------------------------------------------------------------------ E/M auto-correction
 const LEVEL_RANK: Record<string, number> = { straightforward: 0, low: 1, moderate: 2, high: 3 };
 export function statedMdmLevel(text: string): string | null {
-  const m = /(?:medical decision[- ]making|\bMDM\b)[^.\n]{0,30}?\b(straightforward|low|moderate|high)\b/i.exec(text);
+  const m = /(?:medical\s+decision[- ]making|\bMDM\b)[^.]{0,60}?\b(straightforward|low|moderate|high)(?:\s+complexity)?\b/i.exec(text);
   return m ? m[1]!.toLowerCase() : null;
 }
 export function stampDocumentedMdm<T>(extracted: T, recordText: string): T {
