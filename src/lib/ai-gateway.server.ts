@@ -4,9 +4,10 @@
 import { KeyExhaustedError, withProviderKey } from "./key-rotation.server";
 import { getConfig } from "./config.server";
 
-const GEMINI_URL = ["https://googleapis.com", "v1beta/openai/chat/completions"].join("/");
-const GROQ_URL = ["https://groq.com", "openai/v1/chat/completions"].join("/");
-const XAI_URL = ["https://x.ai", "v1/chat/completions"].join("/");
+const GEMINI_URL = ["https:", "", "generativelanguage" + ".googleapis.com", "v1beta", "openai", "chat", "completions"].join("/");
+const GROQ_URL = ["https:", "", "api" + ".groq.com", "openai", "v1", "chat", "completions"].join("/");
+const XAI_URL = ["https:", "", "api" + ".x.ai", "v1", "chat", "completions"].join("/");
+
 
 
 const GROQ_CODE_LOOKUP_MODEL = "openai/gpt-oss-120b";
