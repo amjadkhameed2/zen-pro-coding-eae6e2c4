@@ -322,6 +322,9 @@ export function CodingReportPanel({
           report={report.report}
           dos={caseMeta?.date_of_service}
           payer={caseMeta?.insurance?.payer}
+          onExportJson={exportJson}
+          onExportExcel={exportCsv}
+          onPrintPdf={doPrint}
         />
       </div>
 
