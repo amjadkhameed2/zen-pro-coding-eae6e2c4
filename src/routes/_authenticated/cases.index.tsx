@@ -185,6 +185,20 @@ function CasesList() {
           </p>
         </div>
 
+        {/* Hidden file input kept OUTSIDE the dropzone div so programmatic click never re-triggers the modal */}
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          accept="application/pdf,image/*,text/plain"
+          className="hidden"
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            onFiles(e.target.files);
+            if (inputRef.current) inputRef.current.value = "";
+          }}
+        />
+
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -215,17 +229,6 @@ function CasesList() {
           <p className="mt-1 text-xs text-muted-foreground">
             PDF, images, or plain text · multiple files supported · OCR + coding runs automatically
           </p>
-          <input
-            ref={inputRef}
-            type="file"
-            multiple
-            accept="application/pdf,image/*,text/plain"
-            className="hidden"
-            onChange={(e) => {
-              onFiles(e.target.files);
-              if (inputRef.current) inputRef.current.value = "";
-            }}
-          />
         </div>
 
         {isProcessing && (
