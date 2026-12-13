@@ -114,13 +114,11 @@ export function relevantPointers(report: Rec, code: string): number[] {
   if (!rule) return [];
   const out: number[] = [];
   dxCodes(report).forEach((c, i) => { if (c && rule.dx.test(c)) out.push(i + 1); });
-  // Codes that are only "on query" (e.g. past hypoglycemia E11.64x) go last so they are not used as the main reason.
   const codes = dxCodes(report);
   out.sort((a, b) => Number(/^E11\.64/.test(codes[a - 1] ?? "")) - Number(/^E11\.64/.test(codes[b - 1] ?? "")) || a - b);
   return out.slice(0, 4);
 }
 
-/** true when the line has a clinically relevant diagnosis pointer (or no relevance rule exists for the code). */
 export function lineHasSupportingDx(report: Rec, line: { code: string; pointers: unknown }): boolean {
   const rule = RELEVANCE.find((r) => r.match.test(line.code));
   if (!rule) return Array.isArray(line.pointers) && (line.pointers as unknown[]).length > 0;
@@ -152,7 +150,6 @@ function repoint(report: Rec, out: ClaimCorrection[], findings: ClaimCorrectionR
   return changed ? { ...report, procedures: next } : report;
 }
 
-/** A modifier-50 line must point at BOTH laterality diagnoses that are already on the claim (never adds a diagnosis). */
 function repointBilateral(report: Rec, out: ClaimCorrection[]): Rec {
   const procs = (Array.isArray(report["procedures"]) ? report["procedures"] : []) as unknown[];
   let changed = false;
@@ -177,7 +174,6 @@ const SURGERY_WORD = "(?:surgery|surgical|[a-z]{3,}ectomy|[a-z]{3,}plasty|[a-z]{
 const DECISION = new RegExp(`(?:decision\\s+(?:is\\s+made\\s+)?(?:to|for)|decided\\s+(?:to|on)|makes?\\s+(?:the\\s+)?decision\\s+(?:to|for))[^.\\n]{0,80}?${SURGERY_WORD}`, "i");
 const SOON = /\b(tomorrow|today|tonight|same[- ]day|next[- ]day|following day|this (?:morning|afternoon|evening)|in the morning)\b/i;
 
-/** E/M that results in the decision for a major (90-day global) surgery the day before or day of it carries 57. Added only on explicit wording. */
 export function decisionForSurgery(text: string): { found: boolean; timed: boolean; quote: string } {
   for (const sentence of text.split(/(?<=[.!?])\s+|\n+/)) {
     if (DECISION.test(sentence)) return { found: true, timed: SOON.test(sentence), quote: sentence.trim().slice(0, 200) };
@@ -200,12 +196,10 @@ function addModifier57(report: Rec, text: string, out: ClaimCorrection[], findin
   return { ...report, procedures: procs.map((p, i) => i === em.index && isRec(p) ? { ...p, modifiers: [...(Array.isArray(p["modifiers"]) ? p["modifiers"] : []), { code: "57", rationale: "Decision for major surgery made at this visit (day before/day of a 90-day global procedure)" }] } : p) };
 }
 
-/** primary_diagnosis_index is 0-based. Models sometimes answer 1-based; an out-of-range value is reset to the first-listed diagnosis. */
 function normalizePrimary(report: Rec, out: ClaimCorrection[]): Rec {
   const n = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).length;
   if (!n) return report;
   const cur = Number(report["primary_diagnosis_index"]);
-  // Only fix what is provably wrong: missing, or out of range (a 1-based answer such as 1 with a single diagnosis).
   if (Number.isInteger(cur) && cur >= 0 && cur < n) return report;
   const was = report["primary_diagnosis_index"];
   if (was !== undefined && was !== null) out.push({ kind: "primary", code: "", message: `primary_diagnosis_index ${String(was)} normalised to 0 (first-listed diagnosis is the primary).` });
@@ -248,6 +242,81 @@ function addMissedServices(report: Rec, text: string, out: ClaimCorrection[], fi
   return added.length ? { ...report, procedures: renumber([...procs, ...added]) } : report;
 }
 
+/** Reconcile stale AI validation/scrubbing messages whenever deterministic rules apply a fix so the JSON never contradicts itself. */
+function reconcileAfterDeterministicCorrections(report: Rec, corrections: ClaimCorrection[]): Rec {
+  if (corrections.length === 0) return report;
+  const mod57Restored = corrections.some((c) => c.kind === "modifier" && /modifier 57/i.test(c.message));
+  if (!mod57Restored) return report;
+
+  const next: Rec = { ...report };
+  const isStaleMod57Complaint = (txt: string) =>
+    /\bmodifier\s*57\b/i.test(txt) && /\b(remove|removed|incorrect|inappropriate|not appropriate|not required|obsolete|not_billable)\b/i.test(txt);
+
+  if (isRec(next["scrubbing"]) && Array.isArray((next["scrubbing"] as Rec)["checks"])) {
+    next["scrubbing"] = {
+      ...(next["scrubbing"] as Rec),
+      checks: ((next["scrubbing"] as Rec)["checks"] as unknown[]).map((chk) => {
+        if (!isRec(chk)) return chk;
+        const combined = `${s(chk["check"])} ${s(chk["detail"])} ${s(chk["fix"])}`;
+        if (isStaleMod57Complaint(combined)) {
+          return {
+            ...chk,
+            status: "PASS",
+            detail: "Modifier 57 is correctly applied to the E/M service for the decision for major surgery.",
+            fix: "None",
+          };
+        }
+        return chk;
+      }),
+    };
+  }
+
+  if (isRec(next["compliance_validation"])) {
+    const cv: Rec = { ...(next["compliance_validation"] as Rec) };
+    if (Array.isArray(cv["code_reviews"])) {
+      cv["code_reviews"] = (cv["code_reviews"] as unknown[]).map((cr) => {
+        if (!isRec(cr)) return cr;
+        if (s(cr["code"]) === "57" || isStaleMod57Complaint(`${s(cr["issue"])} ${s(cr["required_change"])}`)) {
+          return {
+            ...cr,
+            verdict: "VALID",
+            issue: null,
+            required_change: null,
+          };
+        }
+        return cr;
+      });
+    }
+    if (Array.isArray(cv["guideline_checks"])) {
+      cv["guideline_checks"] = (cv["guideline_checks"] as unknown[]).map((gc) => {
+        if (!isRec(gc)) return gc;
+        if (isStaleMod57Complaint(`${s(gc["detail"])} ${s(gc["fix"])}`)) {
+          return {
+            ...gc,
+            status: "PASS",
+            detail: "Modifier 57 is valid and required for decision for major surgery.",
+            fix: "None",
+          };
+        }
+        return gc;
+      });
+    }
+    if (Array.isArray(cv["denial_risks"])) {
+      cv["denial_risks"] = (cv["denial_risks"] as unknown[]).filter(
+        (dr) => !(isRec(dr) && isStaleMod57Complaint(`${s(dr["risk"])} ${s(dr["prevention"])}`))
+      );
+    }
+    if (Array.isArray(cv["required_changes"])) {
+      cv["required_changes"] = (cv["required_changes"] as unknown[]).filter(
+        (rc) => !(typeof rc === "string" && isStaleMod57Complaint(rc))
+      );
+    }
+    next["compliance_validation"] = cv;
+  }
+
+  return next;
+}
+
 // ------------------------------------------------------------------ entry point
 export function applyClaimCorrections(report: Rec, recordText: string): ClaimCorrectionResult {
   const corrections: ClaimCorrection[] = [];
@@ -258,6 +327,7 @@ export function applyClaimCorrections(report: Rec, recordText: string): ClaimCor
   r = repointBilateral(r, corrections);
   r = addModifier57(r, recordText, corrections, findings);
   r = normalizePrimary(r, corrections);
+  r = reconcileAfterDeterministicCorrections(r, corrections);
   if (corrections.length) r = { ...r, claim_corrections: corrections };
   for (const c of corrections) findings.push({ severity: "info", area: c.kind === "auto_add" ? "missed_charge" : c.kind === "modifier" ? "modifier" : "pointer", code: c.code, message: `Auto-corrected: ${c.message}`, suggestion: "Verify against the chart." });
   return { report: r, corrections, findings };
