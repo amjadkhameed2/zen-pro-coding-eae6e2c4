@@ -17,15 +17,19 @@ export type FilterResult = {
 /** Page separator used when joining per-page text. */
 export const PAGE_BREAK = "\f";
 
-// ---- 1. Sections to KEEP (from the spec) ----------------------------------
+// ---- 1. Sections to KEEP --------------------------------------------------
 const KEEP: Array<{ name: string; re: RegExp }> = [
   {
     name: "Chief Complaint",
     re: /^(chief\s+complaint|c\/c|cc|reason\s+for\s+(visit|consult(ation)?|admission|encounter)|presenting\s+(complaint|problem))\b/i,
   },
   {
-    name: "HPI",
-    re: /^(history\s+of\s+(the\s+)?present\s+illness|hpi|interval\s+history|subjective|history\s+of\s+present\s+illness)\b/i,
+    name: "HPI / Clinical Documentation",
+    re: /^(history\s+of\s+(the\s+)?present\s+illness|hpi|interval\s+history|subjective|history\s+of\s+present\s+illness|clinical\s+(documentation|note|summary|course|history)|hospital\s+course|progress\s+note|consult(ation)?\s+note|emergency\s+(department\s+)?note|ed\s+course)\b/i,
+  },
+  {
+    name: "Medical Decision Making",
+    re: /^(medical\s+decision\s+making|mdm|complexity|risk\s+stratification|data\s+reviewed)\b/i,
   },
   {
     name: "Assessment/Diagnosis",
@@ -57,12 +61,12 @@ const KEEP: Array<{ name: string; re: RegExp }> = [
 const DROP_HEADING =
   /^(review\s+of\s+systems|ros|past\s+(medical|surgical|family|social)\s+history|pmh|psh|family\s+history|social\s+history|allergies|immunizations?|physical\s+exam(ination)?|pe|vitals?|vital\s+signs|insurance(\s+information)?|billing(\s+information)?|guarantor|consent|authorization|disclaimer|confidentiality|privacy|notice|terms|signature|electronically\s+signed|attestation|legal|advance\s+directives?|education|patient\s+instructions)\b/i;
 
-// ---- 3. Demographic / encounter lines we must never lose -------------------
+// ---- 3. Demographic / encounter / MDM lines we must never lose -------------
 const KEEP_LINE =
-  /\b(patient(\s+name)?|name|dob|date\s+of\s+birth|mrn|account|acct|sex|gender|age|dos|date\s+of\s+(service|visit|procedure|surgery|admission|discharge)|visit\s+date|encounter|document\s*(no|number|#)|doc\s*#|insurance|payer|member\s*id|policy|group\s*(no|number|#)|npi|provider|physician|surgeon|attending|referring|rendering|place\s+of\s+service|pos|facility|specialty|total\s+time|time\s+spent|minutes?|start\s+time|stop\s+time|end\s+time)\b\s*[:#-]/i;
-// In-office services / procedures must never be filtered out, wherever they sit in the note.
+  /\b(patient(\s+name)?|name|dob|date\s+of\s+birth|mrn|account|acct|sex|gender|age|dos|date\s+of\s+(service|visit|procedure|surgery|admission|discharge)|visit\s+date|encounter|document\s*(no|number|#)|doc\s*#|insurance|payer|member\s*id|policy|group\s*(no|number|#)|npi|provider|physician|surgeon|attending|referring|rendering|place\s+of\s+service|pos|facility|specialty|total\s+time|time\s+spent|minutes?|start\s+time|stop\s+time|end\s+time|medical\s+decision\s+making|mdm)\b\s*[:#-]/i;
+// In-office services, procedures & MDM statements must never be filtered out.
 const SERVICE_LINE =
-  /\b(ecg|ekg|electrocardiogram|point[- ]of[- ]care|poc\b|clia|cryotherapy|cryosurgery|liquid nitrogen|destruction of|biopsy|excision|injection|injected|administered|vaccine|spirometry|nebuli[sz]er|dipstick|swab|venipuncture|tracing|interpret\w*|consent obtained)\b/i;
+  /\b(ecg|ekg|electrocardiogram|point[- ]of[- ]care|poc\b|clia|cryotherapy|cryosurgery|liquid nitrogen|destruction of|biopsy|excision|injection|injected|administered|vaccine|spirometry|nebuli[sz]er|dipstick|swab|venipuncture|tracing|interpret\w*|consent obtained|high\s+complexity|moderate\s+complexity|low\s+complexity|decision\s+(to\s+proceed|for\s+surgery)|ultrasound|labs?\s+confirmed)\b/i;
 const TIME_LINE = /\b(\d{1,3})\s*(min(ute)?s?|hours?|hrs?)\b/i;
 
 // ---- 4. Boilerplate to remove ----------------------------------------------
@@ -90,7 +94,6 @@ function stripRunningHeadersFooters(pages: string[]): string[] {
       .split("\n")
       .map((l) => l.trim())
       .filter(Boolean);
-    // headers/footers live in the first/last 4 lines of a page
     const edge = new Set([...lines.slice(0, 4), ...lines.slice(-4)].map(normaliseForRepeat));
     edge.forEach((k) => {
       if (k.length > 0 && k.length < 120) counts.set(k, (counts.get(k) ?? 0) + 1);
@@ -118,11 +121,13 @@ function stripBoilerplateParagraphs(text: string): string {
 function headingOf(line: string): { kind: "keep" | "drop" | "none"; name?: string; rest: string } {
   const t = line.trim();
   if (!t || t.length > 120) return { kind: "none", rest: t };
-  // A heading is short, and either ends with ":" or is ALL CAPS, or has text after "Heading:".
   const m = t.match(/^([A-Za-z][A-Za-z0-9 &/\-()]{1,60}?)\s*[:\-–]\s*(.*)$/);
   const head = m?.[1] ?? t;
   const rest = m?.[2] ?? "";
-  const looksLikeHeading = !!m || (t === t.toUpperCase() && /[A-Z]/.test(t) && t.length <= 60);
+  const looksLikeHeading =
+    !!m ||
+    (t === t.toUpperCase() && /[A-Z]/.test(t) && t.length <= 60) ||
+    KEEP.some((k) => k.re.test(t) && t.length <= 45);
   if (!looksLikeHeading) return { kind: "none", rest: t };
   for (const k of KEEP) if (k.re.test(head)) return { kind: "keep", name: k.name, rest };
   if (DROP_HEADING.test(head)) return { kind: "drop", rest };
@@ -142,7 +147,7 @@ export function trimMedicalText(input: string | string[]): FilterResult {
   const lines = cleaned.split("\n");
   const out: string[] = [];
   const sections = new Set<string>();
-  let keep = true; // start in the "header" region: demographics/encounter info
+  let keep = true;
   let headerLines = 0;
   let sawKeepHeading = false;
 
@@ -157,12 +162,10 @@ export function trimMedicalText(input: string | string[]): FilterResult {
     }
     if (h.kind === "drop") {
       keep = false;
-      // still salvage identity/time lines that sit under dropped headings
-      if (KEEP_LINE.test(line)) out.push(line);
+      if (KEEP_LINE.test(line) || SERVICE_LINE.test(line)) out.push(line);
       continue;
     }
     if (!keep && h.kind === "none" && line.trim().length > 3 && line.trim().length <= 60 && line.trim() === line.trim().toUpperCase() && /[A-Z]{3}/.test(line)) {
-      // An unrecognised ALL-CAPS section title: relevance unknown, so keep it (accuracy over token savings).
       keep = true;
       out.push(line);
       continue;
@@ -170,7 +173,7 @@ export function trimMedicalText(input: string | string[]): FilterResult {
     if (keep) {
       if (!sawKeepHeading) {
         headerLines++;
-        if (headerLines > 40) continue; // header region is capped
+        if (headerLines > 60) continue;
       }
       out.push(line);
     } else if (
@@ -187,8 +190,7 @@ export function trimMedicalText(input: string | string[]): FilterResult {
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-  // Safety net: never hand the AI a record we've gutted.
-  const tooSmall = filtered.length < 400 || filtered.length < cleaned.length * 0.2;
+  const tooSmall = filtered.length < 400 || filtered.length < cleaned.length * 0.25;
   if (!sawKeepHeading || tooSmall) {
     return {
       text: cleaned,
