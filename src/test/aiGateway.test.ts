@@ -68,6 +68,9 @@ describe("AI provider routing and fallback", () => {
     const fetchMock = vi
       .fn()
       .mockImplementationOnce(firstResponse)
+      .mockResolvedValueOnce(response(404, { error: "model not found" }))
+      .mockResolvedValueOnce(response(404, { error: "model not found" }))
+      .mockResolvedValueOnce(response(404, { error: "model not found" }))
       .mockResolvedValueOnce(response(200, { choices: [{ message: { content: '{"ok":true}' } }] }));
     vi.stubGlobal("fetch", fetchMock);
 
@@ -75,8 +78,8 @@ describe("AI provider routing and fallback", () => {
       callAI({ json: true, messages: [{ role: "user", content: "Return an object" }] }),
     ).resolves.toBe('{"ok":true}');
 
-    expect(fetchMock.mock.calls[1]?.[0]).toBe("https://api.groq.com/openai/v1/chat/completions");
-    const groqBody = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    expect(fetchMock.mock.calls[4]?.[0]).toBe("https://api.groq.com/openai/v1/chat/completions");
+    const groqBody = JSON.parse(String(fetchMock.mock.calls[4]?.[1]?.body));
     expect(groqBody.model).toBe("llama-3.3-70b-versatile");
     expect(groqBody.response_format).toEqual({ type: "json_object" });
     expect(JSON.stringify(groqBody.messages)).toMatch(/\bjson\b/i);
@@ -85,6 +88,10 @@ describe("AI provider routing and fallback", () => {
   it("tries the configured Groq fallback model when the primary is unavailable", async () => {
     const fetchMock = vi
       .fn()
+      .mockImplementation(() => Promise.resolve(response(404, { error: "model not found" })))
+      .mockResolvedValueOnce(response(404, { error: "model not found" }))
+      .mockResolvedValueOnce(response(404, { error: "model not found" }))
+      .mockResolvedValueOnce(response(404, { error: "model not found" }))
       .mockResolvedValueOnce(response(404, { error: "model not found" }))
       .mockResolvedValueOnce(response(404, { error: "model not found" }))
       .mockResolvedValueOnce(response(200, { choices: [{ message: { content: "fallback" } }] }));
@@ -94,8 +101,8 @@ describe("AI provider routing and fallback", () => {
       "fallback",
     );
 
-    const primary = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
-    const fallback = JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body));
+    const primary = JSON.parse(String(fetchMock.mock.calls[4]?.[1]?.body));
+    const fallback = JSON.parse(String(fetchMock.mock.calls[5]?.[1]?.body));
     expect(primary.model).toBe("llama-3.3-70b-versatile");
     expect(fallback.model).toBe("meta-llama/llama-4-scout-17b-16e-instruct");
   });
@@ -108,7 +115,12 @@ describe("AI provider routing and fallback", () => {
   });
 
   it("shows exact provider HTTP status in admin connection diagnostics", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(404, { error: "model not found" })));
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockImplementation(() => Promise.resolve(response(404, { error: "model not found" }))),
+    );
     const result = await testAiProviderConnection("gemini");
     expect(result.ok).toBe(false);
     expect(result.message).toContain("HTTP 404");
