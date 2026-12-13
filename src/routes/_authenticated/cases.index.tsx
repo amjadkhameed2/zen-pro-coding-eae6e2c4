@@ -11,6 +11,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PAYER_OPTIONS } from "@/lib/payerOptions";
+import { PreUploadBillingModal, type BillingContextSelection } from "@/components/PreUploadBillingModal";
 import { AppHeader } from "@/components/AppHeader";
 import { Upload, FileText, Trash2, Sparkles, Loader2, History, ChevronRight, ShieldCheck } from "lucide-react";
 import { useRef, useState } from "react";
@@ -44,6 +45,8 @@ function CasesList() {
   const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const [payer, setPayer] = useState<string>("");
+  const [billingModalOpen, setBillingModalOpen] = useState(false);
+  const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
 
   const { data: cases = [], refetch, isLoading } = useQuery({
     queryKey: ["cases"],
@@ -54,8 +57,9 @@ function CasesList() {
     },
   });
 
-  const processFiles = async (files: File[]) => {
+  const processFiles = async (files: File[], selectedPayer?: string) => {
     if (files.length === 0) return;
+    const effectivePayer = selectedPayer ?? payer;
     const { data: userData } = await supabase.auth.getUser();
     const userId = userData.user?.id;
     if (!userId) {
@@ -63,16 +67,14 @@ function CasesList() {
       return;
     }
 
-    // One shared in-browser OCR worker; files are processed strictly one after another.
     const engine = new OcrEngine();
-    // Each dropped file becomes its own entry so patient/DOS/doc# auto-fill per file.
     for (const file of files) {
       const label = file.name;
       const key = `${Date.now()}-${label}`;
       setProcessing((p) => [...p, key]);
       const t = toast.loading(`Uploading ${label}…`);
       try {
-        const res = await createFn({ data: { title: label, payer: payer || null } });
+        const res = await createFn({ data: { title: label, payer: effectivePayer || null } });
         const caseId = res.id;
         const path = `${userId}/${caseId}/${Date.now()}-${file.name}`;
         const { error: upErr } = await supabase.storage
@@ -170,14 +172,16 @@ function CasesList() {
               </SelectTrigger>
               <SelectContent>
                 {PAYER_OPTIONS.map((p) => (
-                  <SelectItem key={p} value={p}>{p}</SelectItem>
+                  <SelectItem key={p} value={p}>
+                    {p === "General" ? "General (All Commercial Payers)" : p}
+                  </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </div>
           <p className="flex min-w-[220px] flex-1 items-center gap-2 text-xs text-muted-foreground">
             <ShieldCheck className="h-4 w-4 shrink-0 text-primary" />
-            The AI coder applies this payer's billing instructions, SOPs, medical policy and LCD/NCD coverage — checked as of today's date — when coding and validating.
+            Medicare plans apply Medicare LCD, NCD & CMS coverage articles. Commercial / General payers use standard general billing guidelines.
           </p>
         </div>
 
@@ -190,9 +194,16 @@ function CasesList() {
           onDrop={(e) => {
             e.preventDefault();
             setDragOver(false);
-            onFiles(e.dataTransfer.files);
+            const dropped = Array.from(e.dataTransfer.files || []);
+            if (dropped.length > 0) {
+              setPendingFiles(dropped);
+              setBillingModalOpen(true);
+            }
           }}
-          onClick={() => inputRef.current?.click()}
+          onClick={() => {
+            setPendingFiles(null);
+            setBillingModalOpen(true);
+          }}
           className={`mb-8 cursor-pointer rounded-xl border-2 border-dashed p-10 text-center transition ${
             dragOver
               ? "border-primary bg-primary/5"
@@ -313,6 +324,25 @@ function CasesList() {
           </div>
         )}
       </div>
+
+      <PreUploadBillingModal
+        open={billingModalOpen}
+        onClose={() => {
+          setBillingModalOpen(false);
+          setPendingFiles(null);
+        }}
+        onConfirm={(selection: BillingContextSelection) => {
+          setBillingModalOpen(false);
+          setPayer(selection.payerName);
+          if (pendingFiles && pendingFiles.length > 0) {
+            const filesToRun = pendingFiles;
+            setPendingFiles(null);
+            processFiles(filesToRun, selection.payerName);
+          } else {
+            setTimeout(() => inputRef.current?.click(), 50);
+          }
+        }}
+      />
     </div>
   );
 }
