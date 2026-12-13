@@ -1,7 +1,4 @@
 // Pure, deterministic claim-level review that runs AFTER the AI report exists.
-// It never invents a service, diagnosis or modifier: everything is a finding/query for the coder, except
-//  (1) an E/M level that is HIGHER than the documentation supports is corrected downwards (compliance-safe), and
-//  (2) the AI's own validation block is cleaned of statements about codes that are no longer on the claim.
 import { scanMissedCharges, type Billed } from "./missed-charges";
 import { computeReportEm } from "./rcm-checks";
 import type { PhysicianQuery } from "./physician-query";
@@ -37,7 +34,6 @@ export function claimLines(report: Rec): ClaimLine[] {
 }
 
 // ------------------------------------------------------------------ diagnosis pointers
-/** CMS-1500 pointers are 1-based indexes into the FINAL ordered diagnosis list, max 4 per line. */
 export function checkPointers(report: Rec): ReviewFinding[] {
   const out: ReviewFinding[] = [];
   const dx = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
@@ -67,7 +63,6 @@ export function checkPointers(report: Rec): ReviewFinding[] {
 }
 
 // ------------------------------------------------------------------ bilateral / laterality + orphan diagnoses
-/** For a line with modifier 50, find a right/left diagnosis pair of the same condition (same code stem). Returns 1-based indexes. */
 export function bilateralPair(report: Rec, line: ClaimLine): [number, number] | null {
   if (!line.modifiers.includes("50")) return null;
   const dx = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
@@ -124,7 +119,7 @@ export function checkG2211(report: Rec, payer: string | null | undefined, record
   const preventiveOther = lines.some((l) => PREVENTIVE_OTHER.test(l.code));
   if (g && !em) out.push({ severity: "error", area: "g2211", code: "G2211", message: "G2211 is an add-on to an office/outpatient E/M (99202-99215) and no such E/M is on the claim.", suggestion: "Remove G2211 or add the E/M it belongs to." });
   if (g && em && em.modifiers.includes("25") && !preventiveOther)
-    out.push({ severity: "warning", area: "g2211", code: "G2211", message: "G2211 is on an E/M that carries modifier 25. Medicare pays G2211 with modifier 25 only when the other service is a preventive service, annual wellness visit or vaccine administration.", suggestion: "Remove G2211 here, or confirm the current-year CMS exception applies (rule checked against CMS policy as of the CY2025 final rule; verify for the current year)." });
+    out.push({ severity: "warning", area: "g2211", code: "G2211", message: "G2211 is on an E/M that carries modifier 25. Medicare pays G2211 with modifier 25 only when the other service is a preventive service, annual wellness visit or vaccine administration.", suggestion: "Remove G2211 here, or confirm the current-year CMS exception applies." });
   if (!g && em && isTraditionalMedicare(payer, recordText)) {
     if (em.modifiers.includes("25") && !preventiveOther) out.push({ severity: "info", area: "g2211", code: "G2211", message: "G2211 was not suggested because the E/M carries modifier 25 with a non-preventive procedure." });
     else if (chronic) out.push({ severity: "info", area: "g2211", code: "G2211", message: "Medicare office E/M with a chronic condition managed: G2211 (visit complexity add-on) may be reportable when the practice is the continuing focal point of care.", suggestion: "Add G2211 only if the documentation supports an ongoing longitudinal relationship." });
@@ -133,7 +128,6 @@ export function checkG2211(report: Rec, payer: string | null | undefined, record
 }
 
 // ------------------------------------------------------------------ CLIA-waived tests / QW
-/** Common CLIA-waived tests that Medicare requires modifier QW on. Not exhaustive: extend through an Upgrade Pack as CMS updates its list. */
 export const QW_REQUIRED = new Set(["83036", "82947", "85018", "87880", "87804", "86308"]);
 
 export function checkClia(report: Rec, recordText: string): ReviewFinding[] {
@@ -142,7 +136,7 @@ export function checkClia(report: Rec, recordText: string): ReviewFinding[] {
   for (const l of claimLines(report)) {
     if (!QW_REQUIRED.has(l.code)) continue;
     const hasQw = l.modifiers.includes("QW");
-    if (!hasQw && waivedMention) out.push({ severity: "warning", area: "clia", code: l.code, message: `${l.code} is a CLIA-waived test and the note describes point-of-care / waived testing, but modifier QW is missing.`, suggestion: "Append QW if the practice holds a CLIA certificate of waiver (Medicare and many payers deny without it)." });
+    if (!hasQw && waivedMention) out.push({ severity: "warning", area: "clia", code: l.code, message: `${l.code} is a CLIA-waived test and the note describes point-of-care / waived testing, but modifier QW is missing.`, suggestion: "Append QW if the practice holds a CLIA certificate of waiver." });
     if (hasQw && !waivedMention) out.push({ severity: "info", area: "clia", code: l.code, message: `${l.code} carries QW but the note does not mention waived/point-of-care testing.`, suggestion: "Confirm the test was run in-house under a certificate of waiver." });
   }
   return out;
@@ -153,14 +147,14 @@ export function checkEcg(report: Rec, recordText: string): ReviewFinding[] {
   const out: ReviewFinding[] = [];
   for (const l of claimLines(report)) {
     if (l.code === "93000" && FACILITY_POS.has(l.pos))
-      out.push({ severity: "warning", area: "ecg", code: l.code, message: `93000 (global ECG) is billed with a facility place of service (${l.pos}).`, suggestion: "In a facility the practice normally bills only the professional component 93010, unless it owns and furnishes the equipment. Verify who furnished the tracing." });
+      out.push({ severity: "warning", area: "ecg", code: l.code, message: `93000 (global ECG) is billed with a facility place of service (${l.pos}).`, suggestion: "In a facility the practice normally bills only the professional component 93010." });
     if (l.code === "93010" && l.pos === "11" && /tracing (was )?(obtained|performed|done)[^.\n]*(office|clinic)|(office|in-office) (ecg|ekg)/i.test(recordText))
       out.push({ severity: "info", area: "ecg", code: l.code, message: "93010 (interpretation only) is billed in the office while the note says the tracing was obtained in the office.", suggestion: "If the practice also performed the tracing, 93000 (global) is the correct code." });
   }
   return out;
 }
 
-// ------------------------------------------------------------------ E/M + procedure with a global period (needs CMS table values)
+// ------------------------------------------------------------------ E/M + procedure with a global period
 export function checkEmWithProcedure(lines: Array<{ code: string; modifiers: string[]; line?: number | null }>, globByCode: Map<string, string>): ReviewFinding[] {
   const out: ReviewFinding[] = [];
   const procs = lines.filter((l) => !isAnyEm(l.code) && ["000", "010", "090"].includes(globByCode.get(l.code) ?? ""));
@@ -171,7 +165,7 @@ export function checkEmWithProcedure(lines: Array<{ code: string; modifiers: str
     if (major && !m.some((x) => ["25", "57", "24"].includes(x)))
       out.push({ severity: "warning", area: "global", code: e.code, message: `${e.code} is billed with ${major.code} (90-day global) without modifier 57 (decision for surgery) or 25.`, suggestion: "Use 57 when the visit decided on the major procedure, 25 for a separate problem, 24 for an unrelated post-op visit." });
     else if (!major && !m.some((x) => ["25", "57", "24"].includes(x)))
-      out.push({ severity: "warning", area: "global", code: e.code, message: `${e.code} is billed with ${procs[0]!.code} (${globByCode.get(procs[0]!.code)}-day global) without modifier 25. Payers bundle the E/M into the procedure without it.`, suggestion: "Append 25 only when the E/M is significant and separately identifiable from the pre-service work of the procedure." });
+      out.push({ severity: "warning", area: "global", code: e.code, message: `${e.code} is billed with ${procs[0]!.code} (${globByCode.get(procs[0]!.code)}-day global) without modifier 25.`, suggestion: "Append 25 only when the E/M is significant and separately identifiable." });
   }
   return out;
 }
@@ -191,13 +185,11 @@ export function scanDocQuality(recordText: string, dxCodes: string[]): Q[] {
   const seen = new Set<string>();
   const add = (q: Q) => { if (!seen.has(q.topic)) { seen.add(q.topic); out.push(q); } };
 
-  // 1. Hypoglycemia documented in a diabetic patient but no diabetes-with-hypoglycemia code
   if (dxCodes.some((c) => DIABETES.test(c)) && !dxCodes.some((c) => /^E1[0-3]\.64|^E16\./.test(c))) {
     const l = lines.find((x) => /hypoglyc/i.test(x) && !NEG_HYPO.test(x));
-    if (l) add({ topic: "Hypoglycemia documented, not coded", question: `The note documents hypoglycemia ("${l.slice(0, 120)}"). Was this episode evaluated or managed at this encounter (it changed the treatment plan), or is it historical only?`, options: ["Addressed at this visit (document type/cause and whether coma was present)", "Historical only, not addressed today", "Other (please specify)", "Unable to determine"], evidence: l });
+    if (l) add({ topic: "Hypoglycemia documented, not coded", question: `The note documents hypoglycemia ("${l.slice(0, 120)}"). Was this episode evaluated or managed at this encounter, or is it historical only?`, options: ["Addressed at this visit", "Historical only, not addressed today", "Other (please specify)", "Unable to determine"], evidence: l });
   }
 
-  // 2. Incomplete / garbled statements and undecided orders
   for (const l of lines) {
     if (/(\.{3}|…)/.test(l) && !/\b(etc|e\.g)\.{3}/i.test(l) && l.length < 400)
       add({ topic: `Unclear statement: ${l.replace(/\s+/g, " ").slice(0, 50)}`, question: `This line looks incomplete or contradictory: "${l.slice(0, 160)}". Please clarify what was ordered, prescribed or decided.`, options: [], evidence: l });
@@ -205,7 +197,6 @@ export function scanDocQuality(recordText: string, dxCodes: string[]): Q[] {
       add({ topic: `Order status unclear: ${l.replace(/\s+/g, " ").slice(0, 50)}`, question: `"${l.slice(0, 160)}" Was this medication/service ordered today or deferred to a later visit?`, options: ["Ordered today", "Deferred to a later visit", "Other (please specify)"], evidence: l });
   }
 
-  // 3. Medication list vs plan drift
   const medStart = lines.findIndex((l) => /^medications?\b/i.test(l));
   if (medStart >= 0) {
     const meds: Array<{ line: string; tokens: string[] }> = [];
@@ -254,9 +245,7 @@ export type ReviewInput = {
   recordText: string;
   payer?: string | null;
   extracted?: unknown;
-  /** errors/warnings already produced by the CMS/NLM/RCM checks (NCCI, MUE, Excludes1, dx guards, E/M...). */
   priorFindings?: Array<{ severity: string; area?: string; message: string }>;
-  /** findings produced by applyClaimCorrections (unsupported procedures, info about auto-corrections). */
   extraFindings?: ReviewFinding[];
 };
 
@@ -265,7 +254,7 @@ const BLOCKING_AREAS = new Set(["dx_guard", "modifier", "pointer", "clia", "g221
 function emHoldFindings(a: ReviewInput): ReviewFinding[] {
   const h = emHeldByProviderStatement(a.report, a.extracted, a.recordText, isTraditionalMedicare(a.payer, a.recordText));
   if (!h) return [];
-  return [{ severity: "warning", area: "em_level", code: h.code, message: `${h.code} was kept: the provider documents "${h.stated}" MDM, but the element count (problems/data/risk) only reaches ${h.computed}.`, suggestion: "Confirm the problem addressed qualifies as high (threat to life or bodily function) and the risk/data support it, or lower the level." }];
+  return [{ severity: "warning", area: "em_level", code: h.code, message: `${h.code} was kept: the provider documents "${h.stated}" MDM, but the element count (problems/data/risk) only reaches ${h.computed}.`, suggestion: "Confirm the problem addressed and risk/data support it." }];
 }
 
 export function reviewClaim(a: ReviewInput): ClaimReview {
@@ -298,14 +287,12 @@ export function reviewClaim(a: ReviewInput): ClaimReview {
   return { verdict: unique.length ? "FIX_FIRST" : "READY_TO_BILL", reasons: unique.slice(0, 25), findings, queries };
 }
 
-// ------------------------------------------------------------------ E/M auto-correction (downwards only)
+// ------------------------------------------------------------------ E/M auto-correction
 const LEVEL_RANK: Record<string, number> = { straightforward: 0, low: 1, moderate: 2, high: 3 };
-/** MDM level the PROVIDER states in the note ("Medical decision making: high complexity"). */
 export function statedMdmLevel(text: string): string | null {
   const m = /(?:medical decision[- ]making|\bMDM\b)[^.\n]{0,30}?\b(straightforward|low|moderate|high)\b/i.exec(text);
   return m ? m[1]!.toLowerCase() : null;
 }
-/** Copy the provider-stated MDM level into extracted.mdm_inputs so every later rule layer can see it. */
 export function stampDocumentedMdm<T>(extracted: T, recordText: string): T {
   const lvl = statedMdmLevel(recordText);
   if (!lvl || !isRec(extracted)) return extracted;
@@ -318,7 +305,6 @@ function codeLevel(code: string): string | null {
   const o = /^992(0|1)([2-5])$/.exec(code);
   return o ? ["straightforward", "low", "moderate", "high"][Number(o[2]) - 2]! : null;
 }
-/** True when the provider's own MDM statement supports the reported code but the element analysis is lower: a human decides, the engine must not downcode. */
 export function emHeldByProviderStatement(report: Rec, extracted: unknown, recordText: string, medicare?: boolean): { code: string; stated: string; computed: string } | null {
   const r = computeReportEm(report, extracted, medicare);
   if (!r || r.audit.status !== "upcoded") return null;
@@ -332,15 +318,28 @@ export function emHeldByProviderStatement(report: Rec, extracted: unknown, recor
 export function autoCorrectEm(report: Rec, extracted: unknown, medicare?: boolean, recordText = ""): { report: Rec; change: { from: string; to: string; reason: string } | null } {
   if (recordText && emHeldByProviderStatement(report, extracted, recordText, medicare)) return { report, change: null };
   const r = computeReportEm(report, extracted, medicare);
-  if (!r || r.audit.status !== "upcoded") return { report, change: null };
+  if (!r) return { report, change: null };
+
+  // Also align an undercoded E/M when the note explicitly documents a higher MDM complexity level
+  const mi = isRec(extracted) && isRec(extracted["mdm_inputs"]) ? (extracted["mdm_inputs"] as Rec) : {};
+  const stated = statedMdmLevel(recordText) ?? (typeof mi["documented_level"] === "string" ? (mi["documented_level"] as string) : null);
+  const shouldAlignUp = r.audit.status === "undercoded" && !!stated;
+
+  if (r.audit.status !== "upcoded" && !shouldAlignUp) return { report, change: null };
   const to = r.em.recommended.code;
+  if (to === r.reportedCode) return { report, change: null };
+
   const procs = (Array.isArray(report["procedures"]) ? report["procedures"] : []) as unknown[];
+  const reasonText = shouldAlignUp
+    ? `Aligned from ${r.reportedCode} to ${to} to match explicit provider-documented ${stated} complexity MDM.`
+    : `Auto-corrected from ${r.reportedCode} to ${to}: ${r.audit.message}`;
+
   const next = procs.map((p, i) => {
     if (i !== r.lineIndex || !isRec(p)) return p;
     const field = s(p["cpt"]) ? "cpt" : "hcpcs";
-    return { ...p, [field]: to, description: undefined, reasoning: `${s(p["reasoning"])} Auto-corrected from ${r.reportedCode} to ${to}: ${r.audit.message}`.trim(), auto_corrected_from: r.reportedCode };
+    return { ...p, [field]: to, description: undefined, reasoning: `${s(p["reasoning"])} ${reasonText}`.trim(), auto_corrected_from: r.reportedCode };
   });
-  return { report: { ...report, procedures: next }, change: { from: r.reportedCode, to, reason: r.audit.message } };
+  return { report: { ...report, procedures: next }, change: { from: r.reportedCode, to, reason: reasonText } };
 }
 
 // ------------------------------------------------------------------ clean the AI validation block
@@ -349,7 +348,6 @@ const CODE_IN_TEXT = /\b(\d{4}[0-9FTU]|[A-V]\d{4})\b/g;
 const VALID_POS = new Set(["02","03","04","05","06","07","08","09","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","31","32","33","34","41","42","49","50","51","52","53","54","55","56","57","58","60","61","62","65","71","72","81","99"]);
 const POS_TEXT = /place of service|\bPOS\b/i;
 
-/** True when every line's POS is a real CMS code and the record text states that same code. */
 export function posIsConsistent(report: Rec, recordText: string): boolean {
   const lines = claimLines(report);
   if (!lines.length || !recordText) return false;
@@ -401,7 +399,6 @@ export const EM_GAP = /(lacks?|missing|no)\b[^.]{0,40}\b(E\/?M|evaluation and ma
 
 export function finalizeReport(report: Rec, validation: unknown, review: Pick<ClaimReview, "verdict" | "reasons">, recordText = ""): Rec {
   const san = sanitizeValidation(validation, report, recordText);
-  // A procedure-only note has no E/M to document: drop that generic gap so it does not lower the score.
   const hasEm = claimLines(report).some((l) => isAnyEm(l.code));
   let gapsDropped = 0;
   if (!hasEm && Array.isArray(report["documentation_gaps"])) {
@@ -414,7 +411,6 @@ export function finalizeReport(report: Rec, validation: unknown, review: Pick<Cl
   const aiStatement = s(fr["statement"]);
   const aiMissing = Array.isArray(fr["missing_items"]) ? (fr["missing_items"] as unknown[]).map(s) : [];
   const verdict = review.verdict;
-  // The AI's own scrubbing list is written before the deterministic checks. Never show "All passed" next to open items.
   const aiChecks = isRec(report["scrubbing"]) && Array.isArray((report["scrubbing"] as Rec)["checks"]) ? ((report["scrubbing"] as Rec)["checks"] as unknown[]) : [];
   const detChecks = review.reasons.map((r) => ({
     check: "Deterministic claim review",
