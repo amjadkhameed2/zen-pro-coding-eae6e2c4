@@ -52,53 +52,61 @@ import { applyUpgradePack, listUpgradePacks, rollbackUpgradePack, testFreeApis }
 import { supabase } from "@/integrations/supabase/client";
 import { PackageOpen, Undo2, UploadCloud } from "lucide-react";
 
-type Provider = "gemini" | "jina" | "umls" | "openfda" | "xai";
+type Provider = "exaone" | "gemini" | "jina" | "umls" | "openfda" | "xai";
 type KeyRow = Awaited<ReturnType<typeof listApiKeys>>[number];
 
 const META: Record<
   Provider,
   { title: string; hint: string; icon: typeof Zap; placeholder: string; link: string }
 > = {
+  exaone: {
+    title: "K-EXAONE API keys (1st Priority - Full Context)",
+    hint: "Model k-exaone (1,048,576 token context window). Used as the primary AI engine with full clinical & RCM context before falling back to Gemini or Groq/xAI.",
+    icon: Zap,
+    placeholder: "exaone-…",
+    link: "https://exaone.ai",
+  },
   gemini: {
-    title: "Google Gemini API keys",
-    hint: "Model gemini-2.5-flash. Free keys from aistudio.google.com — add several; when one hits a 429/quota error the next active key is used automatically.",
+    title: "Google Gemini API keys (Fallback 1)",
+    hint: "Model gemini-2.5-flash. Free keys from google.com — add several; when one hits a 429/quota error the next active key is used automatically.",
     icon: Zap,
     placeholder: "AIza…",
-    link: "https://aistudio.google.com/apikey",
+    link: "https://google.com",
   },
   jina: {
     title: "Jina AI search keys",
     hint: "Used for live LCD/NCD and payer-rule searches (s.jina.ai). Same auto-rotation on rate limits.",
     icon: Search,
     placeholder: "jina_…",
-    link: "https://jina.ai/?sui=apikey",
+    link: "https://jina.ai",
   },
   xai: {
-    title: "GroqCloud / xAI API keys",
-    hint: "GroqCloud keys starting with gsk_ use Groq Llama models; xAI keys use Grok. This provider is also the automatic fallback when Gemini fails.",
+    title: "GroqCloud / xAI API keys (Fallback 2)",
+    hint: "GroqCloud keys starting with gsk_ use Groq Llama models; xAI keys use Grok. This provider is the automatic fallback when K-EXAONE and Gemini fail.",
     icon: Zap,
     placeholder: "gsk_… or xai-…",
-    link: "https://console.groq.com/keys",
+    link: "https://groq.com",
   },
   umls: {
     title: "UMLS / SNOMED CT API key (NLM, free)",
     hint: "Free key from your NLM UTS account. Enables SNOMED search and the SNOMED → ICD-10-CM crosswalk. Only terms are sent - never record text.",
     icon: Database,
     placeholder: "UTS API key",
-    link: "https://uts.nlm.nih.gov/uts/profile",
+    link: "https://nih.gov",
   },
   openfda: {
     title: "openFDA API key (optional, free)",
     hint: "NDC drug lookups work without a key at a low rate limit; a free key raises it.",
     icon: Search,
     placeholder: "openFDA key",
-    link: "https://open.fda.gov/apis/authentication/",
+    link: "https://fda.gov",
   },
 };
 
 export function AdminIntegrations() {
   return (
     <div className="space-y-6">
+      <KeyManager provider="exaone" />
       <KeyManager provider="gemini" />
       <KeyManager provider="xai" />
       <AiConnectionTester />
@@ -122,7 +130,7 @@ function AiConnectionTester() {
           <Zap className="h-5 w-5 text-primary" /> AI provider diagnostics
         </CardTitle>
         <p className="text-xs text-muted-foreground">
-          Sends a small JSON test request to the configured Gemini and GroqCloud/xAI providers. API keys are never displayed.
+          Sends a small JSON test request to K-EXAONE (1st priority), Gemini, and GroqCloud/xAI providers. API keys are never displayed.
         </p>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -227,7 +235,7 @@ function KeyManager({ provider }: { provider: Provider }) {
             rel="noreferrer"
             className="text-primary hover:underline"
           >
-            Get a free key
+            Get API key
           </a>
         </p>
       </CardHeader>
@@ -241,13 +249,15 @@ function KeyManager({ provider }: { provider: Provider }) {
         ) : keys.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             No keys yet.{" "}
-            {provider === "gemini"
-              ? "AI coding will not run until you add at least one Gemini key."
-              : provider === "xai"
-                ? "AI fallback will not be available until you add a GroqCloud or xAI key."
-                : provider === "jina"
-                  ? "Live guideline search is skipped until you add a Jina key."
-                  : "This integration is unavailable until you add a key."}
+            {provider === "exaone"
+              ? "Add your K-EXAONE API key here to run it as the 1st priority AI engine with full context."
+              : provider === "gemini"
+                ? "Used as fallback if K-EXAONE is unavailable."
+                : provider === "xai"
+                  ? "AI fallback will not be available until you add a GroqCloud or xAI key."
+                  : provider === "jina"
+                    ? "Live guideline search is skipped until you add a Jina key."
+                    : "This integration is unavailable until you add a key."}
           </p>
         ) : (
           <ul className="divide-y">
@@ -369,7 +379,7 @@ function KeyDialog({
     setSyncedFor(marker);
     if (open) {
       setLabel(
-        existing?.label ?? `${{ gemini: "Gemini", jina: "Jina", umls: "UMLS", openfda: "openFDA", xai: "Grok" }[provider]} key ${nextPriority + 1}`,
+        existing?.label ?? `${{ exaone: "K-EXAONE", gemini: "Gemini", jina: "Jina", umls: "UMLS", openfda: "openFDA", xai: "Grok" }[provider]} key ${nextPriority + 1}`,
       );
       setApiKey("");
       setPriority(String(existing?.priority ?? nextPriority));
