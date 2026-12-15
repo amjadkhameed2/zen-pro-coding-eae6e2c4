@@ -1,9 +1,9 @@
-// Server-only helper for calling Google Gemini directly (free tier) using the
-// OpenAI-compatible endpoint, with multi-model fallback + automatic Groq/xAI failover.
+// Server-only helper for calling K-EXAONE (1st priority) with automatic Gemini & Groq/xAI failover.
 // Never import in client code.
 import { KeyExhaustedError, withProviderKey } from "./key-rotation.server";
 import { getConfig } from "./config.server";
 
+const EXAONE_URL = "https://exaone.ai";
 const GEMINI_URL = [
   "https:",
   "",
@@ -19,10 +19,10 @@ const GROQ_URL = ["https:", "", "api" + ".groq.com", "openai", "v1", "chat", "co
 const XAI_URL = ["https:", "", "api" + ".x.ai", "v1", "chat", "completions"].join("/");
 
 const GROQ_CODE_LOOKUP_MODEL = "openai/gpt-oss-120b";
+export const DEFAULT_EXAONE_MODEL = "k-exaone";
 export const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_XAI_MODEL = "grok-4";
 
-// Free Gemini models tried in order if primary/override model returns 503/404/429
 const FREE_GEMINI_FALLBACKS = [
   "gemini-3.5-flash-lite",
   "gemini-2.5-flash",
@@ -30,7 +30,6 @@ const FREE_GEMINI_FALLBACKS = [
   "gemini-2.0-flash",
 ];
 
-// Active Free Groq models (used automatically when key starts with "gsk_")
 const FREE_GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 const GROQ_MODELS = FREE_GROQ_MODELS;
 
@@ -46,6 +45,8 @@ type CallOptions = {
   messages: ChatMessage[];
   json?: boolean;
   temperature?: number;
+  max_tokens?: number;
+  reasoning_effort?: "low" | "high" | "max";
 };
 
 function normalizeModel(m?: string): string {
@@ -70,7 +71,7 @@ type ModelResponse = { model: string; content: string };
 class ProviderRequestError extends Error {
   constructor(
     message: string,
-    readonly provider: "Gemini" | "GroqCloud" | "xAI",
+    readonly provider: "K-EXAONE" | "Gemini" | "GroqCloud" | "xAI",
     readonly model: string,
     readonly status?: number,
     options?: ErrorOptions,
@@ -93,20 +94,47 @@ function requestMessages(opts: CallOptions): ChatMessage[] {
   return opts.json ? jsonSafeMessages(opts.messages) : opts.messages;
 }
 
+// K-EXAONE is text-only; flatten any multimodal array content to plain text so full context is preserved
+function normalizeExaoneMessages(messages: ChatMessage[]): Array<{ role: string; content: string }> {
+  return messages.map((m) => ({
+    role: m.role,
+    content:
+      typeof m.content === "string"
+        ? m.content
+        : m.content
+            .filter((part): part is { type: "text"; text: string } => part.type === "text")
+            .map((part) => part.text)
+            .join("\n"),
+  }));
+}
+
 async function postChatCompletion(args: {
-  provider: "Gemini" | "GroqCloud" | "xAI";
+  provider: "K-EXAONE" | "Gemini" | "GroqCloud" | "xAI";
   url: string;
   key: string;
   model: string;
   opts: CallOptions;
   messages?: ChatMessage[];
 }): Promise<string> {
+  const isExaone = args.provider === "K-EXAONE";
+  const preparedMessages = args.messages ?? requestMessages(args.opts);
+
   const body: Record<string, unknown> = {
     model: args.model,
-    messages: args.messages ?? requestMessages(args.opts),
+    messages: isExaone ? normalizeExaoneMessages(preparedMessages) : preparedMessages,
   };
-  if (args.opts.json) body["response_format"] = { type: "json_object" };
-  if (args.opts.temperature !== undefined) body["temperature"] = args.opts.temperature;
+
+  if (isExaone) {
+    body["stream"] = false;
+    body["max_tokens"] = args.opts.max_tokens ?? 16384;
+    body["temperature"] = args.opts.temperature ?? 1.0;
+    body["top_p"] = 0.95;
+    body["reasoning_effort"] = args.opts.reasoning_effort ?? "high";
+  } else {
+    if (args.opts.json) body["response_format"] = { type: "json_object" };
+    if (args.opts.temperature !== undefined) body["temperature"] = args.opts.temperature;
+  }
+
   let res: Response;
   try {
     res = await fetch(args.url, {
@@ -139,7 +167,7 @@ async function postChatCompletion(args: {
       args.provider !== "Gemini" &&
       (res.status === 429 ||
         res.status === 401 ||
-        (res.status === 403 && /credit|quota|limit|key/i.test(text)))
+        (res.status === 403 && /credit|quota|limit|key|unauthorized/i.test(text)))
     ) {
       throw new KeyExhaustedError(res.status, detail);
     }
@@ -151,7 +179,19 @@ async function postChatCompletion(args: {
     );
   }
   const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-  return json.choices?.[0]?.message?.content ?? "";
+  return (json.choices?.[0]?.message?.content ?? "").trim();
+}
+
+async function callExaoneDetailed(opts: CallOptions): Promise<ModelResponse> {
+  const model = (await getConfig("exaone_model", "EXAONE_MODEL")) || DEFAULT_EXAONE_MODEL;
+  const content = await withProviderKey("exaone", async (key) =>
+    postChatCompletion({ provider: "K-EXAONE", url: EXAONE_URL, key, model, opts }),
+  );
+  return { model, content };
+}
+
+async function callExaone(opts: CallOptions): Promise<string> {
+  return (await callExaoneDetailed(opts)).content;
 }
 
 async function geminiModels(opts: CallOptions): Promise<string[]> {
@@ -207,7 +247,7 @@ async function callGrok(opts: CallOptions): Promise<string> {
   return (await callGrokDetailed(opts)).content;
 }
 
-const hasKeys = async (p: "gemini" | "xai", envs: string[]) => {
+const hasKeys = async (p: "exaone" | "gemini" | "xai", envs: string[]) => {
   if (envs.some((env) => process.env[env])) return true;
   try {
     const { db } = await import("./config.server");
@@ -223,28 +263,32 @@ const hasKeys = async (p: "gemini" | "xai", envs: string[]) => {
   }
 };
 
-/** Provider order: tries all Gemini models first, then automatically falls back to Groq/xAI on ANY outage (503, 404, 429). */
+/** Provider order: K-EXAONE is 1st priority with full context, then falls back to Gemini -> Groq/xAI. */
 async function callAIWithFallback<T>(
   opts: CallOptions,
   parseResponse: (response: string) => T,
 ): Promise<T> {
-  const pref =
-    ((await getConfig("ai_provider", "AI_PROVIDER")) || "gemini").toLowerCase() === "xai"
-      ? "xai"
-      : "gemini";
-  const order = pref === "xai" ? (["xai", "gemini"] as const) : (["gemini", "xai"] as const);
+  const order = ["exaone", "gemini", "xai"] as const;
   const failures: Error[] = [];
   const invalidResponses: Error[] = [];
-  for (const [i, p] of order.entries()) {
-    if (
-      i > 0 &&
-      !(await hasKeys(p, p === "xai" ? ["XAI_API_KEY", "GROQ_API_KEY"] : ["GEMINI_API_KEY"]))
-    ) {
+
+  for (const p of order) {
+    const envList =
+      p === "exaone"
+        ? ["EXAONE_API_KEY"]
+        : p === "xai"
+          ? ["XAI_API_KEY", "GROQ_API_KEY"]
+          : ["GEMINI_API_KEY"];
+
+    if (!(await hasKeys(p, envList))) {
       continue;
     }
+
     let response: string;
     try {
-      response = await (p === "xai" ? callGrok(opts) : callGemini(opts));
+      if (p === "exaone") response = await callExaone(opts);
+      else if (p === "xai") response = await callGrok(opts);
+      else response = await callGemini(opts);
     } catch (error) {
       failures.push(error instanceof Error ? error : new Error(String(error)));
       continue;
@@ -274,25 +318,35 @@ export async function callAI(opts: CallOptions): Promise<string> {
   return callAIWithFallback(opts, (response) => response);
 }
 
-export async function testAiProviderConnection(provider: "gemini" | "xai") {
+export async function testAiProviderConnection(provider: "exaone" | "gemini" | "xai") {
+  const label =
+    provider === "exaone" ? "K-EXAONE" : provider === "gemini" ? "Gemini" : "GroqCloud / xAI";
+
   const opts: CallOptions = {
     json: true,
-    temperature: 0,
+    temperature: provider === "exaone" ? 1.0 : 0,
+    max_tokens: 256,
+    reasoning_effort: "low",
     messages: [{ role: "user", content: 'Return a JSON object with {"connection":"ok"}.' }],
   };
+
   try {
     const result =
-      provider === "gemini" ? await callGeminiDetailed(opts) : await callGrokDetailed(opts);
+      provider === "exaone"
+        ? await callExaoneDetailed(opts)
+        : provider === "gemini"
+          ? await callGeminiDetailed(opts)
+          : await callGrokDetailed(opts);
     return {
-      provider: provider === "gemini" ? "Gemini" : "GroqCloud / xAI",
+      provider: label,
       ok: true,
       model: result.model,
       message: `Connected successfully using ${result.model}.`,
     };
   } catch (error) {
-    const details = flattenErrors(error, provider === "gemini" ? "Gemini" : "GroqCloud / xAI");
+    const details = flattenErrors(error, label);
     return {
-      provider: provider === "gemini" ? "Gemini" : "GroqCloud / xAI",
+      provider: label,
       ok: false,
       model: null,
       message: details.length
@@ -304,7 +358,10 @@ export async function testAiProviderConnection(provider: "gemini" | "xai") {
   }
 }
 
-function flattenErrors(error: unknown, provider: "Gemini" | "GroqCloud / xAI"): string[] {
+function flattenErrors(
+  error: unknown,
+  provider: "K-EXAONE" | "Gemini" | "GroqCloud / xAI",
+): string[] {
   if (error instanceof ProviderRequestError) return [error.message];
   if (error instanceof KeyExhaustedError) {
     return [
@@ -353,7 +410,7 @@ export async function callAIJson<T>(opts: Omit<CallOptions, "json">): Promise<T>
       .replace(/```$/, "")
       .trim();
     const match = cleaned.match(/\{[\s\S]*\}/);
-    const candidates = match && match[0] !== cleaned ? [cleaned, match[0]] : [cleaned];
+    const candidates = match && match !== cleaned ? [cleaned, match] : [cleaned];
     let lastError: unknown;
     for (const candidate of candidates) {
       try {
