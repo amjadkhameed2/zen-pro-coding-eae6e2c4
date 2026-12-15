@@ -14,7 +14,7 @@ const str = (v: unknown) => (v == null ? "" : String(v).trim());
 
 export type ComplianceFinding = {
   severity: "error" | "warning" | "info";
-  area: "cpt" | "modifier" | "ncci" | "mue" | "hcpcs" | "icd10" | "rxnorm" | "excludes1" | "addon" | "em_level" | "context" | "dx_guard" | "pointer" | "g2211" | "clia" | "ecg" | "global" | "missed_charge" | "coverage";
+  area: "cpt" | "modifier" | "ncci" | "mue" | "hcpcs" | "icd10" | "rxnorm" | "excludes1" | "addon" | "em_level" | "context" | "dx_guard" | "pointer" | "g2211" | "clia" | "ecg" | "global" | "missed_charge" | "coverage" | "evidence";
   line?: number | null;
   code?: string;
   message: string;

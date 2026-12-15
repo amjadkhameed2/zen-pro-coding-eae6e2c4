@@ -410,7 +410,8 @@ export async function callAIJson<T>(opts: Omit<CallOptions, "json">): Promise<T>
       .replace(/```$/, "")
       .trim();
     const match = cleaned.match(/\{[\s\S]*\}/);
-    const candidates = match && match !== cleaned ? [cleaned, match] : [cleaned];
+    const matchedJson = match?.[0];
+    const candidates = matchedJson && matchedJson !== cleaned ? [cleaned, matchedJson] : [cleaned];
     let lastError: unknown;
     for (const candidate of candidates) {
       try {

@@ -135,7 +135,7 @@ async function runFinalClaimGateWithTurso(
               const hasDeniedComp = criticalComplications.some(
                 (c) => sDesc.includes(c) && !sDesc.includes(`without ${c}`) && !sDesc.includes(`or ${c}`) && !normSource.includes(c),
               );
-              const basePhrase = officialLower.split(/\bwith\b/)[0].trim();
+              const basePhrase = (officialLower.split(/\bwith\b/)[0] ?? "").trim();
               return !hasDeniedComp && basePhrase.length > 4 && sDesc.includes(basePhrase);
             });
 
@@ -260,7 +260,8 @@ async function runFinalClaimGateWithTurso(
       p.line_number = idx + 1;
     });
 
-    const modLabel = autoModifiers.length ? `-${autoModifiers[0].code}` : "";
+    const firstAutoModifier = autoModifiers[0];
+    const modLabel = firstAutoModifier ? `-${firstAutoModifier.code}` : "";
     corrections.push({
       line: 1,
       code: `${selectedEm}${modLabel}`,

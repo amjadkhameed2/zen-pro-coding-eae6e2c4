@@ -49,7 +49,7 @@ export async function getGroundedIcdOptions(
          const descLower = desc.toLowerCase();
     const withMatch = descLower.match(/\bwith\s+([^;]+?)(?:\bwithout\b|$)/);
     if (withMatch) {
-      const requiredItems = withMatch[1]
+      const requiredItems = (withMatch[1] ?? "")
         .split(/,|\band\b/)
         .map((s) => s.trim())
         .filter((s) => s.length > 2 && !s.startsWith("mention"));

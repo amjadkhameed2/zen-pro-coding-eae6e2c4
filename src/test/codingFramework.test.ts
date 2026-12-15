@@ -46,7 +46,7 @@ describe("General Coding Improvement Framework — Regression Suite (T1–T10)",
 
     const emFix = autoCorrectEm(report, extracted, true, note);
     expect(emFix.change).toBeNull();
-    expect((emFix.report.procedures as Array<{ cpt: string }>)[0]?.cpt).toBe("99223");
+    expect((emFix.report["procedures"] as Array<{ cpt: string }>)[0]?.cpt).toBe("99223");
 
     const rev = reviewClaim({ report: emFix.report, recordText: note, payer: "Medicare Part B", extracted });
     expect(rev.verdict).toBe("FIX_FIRST");
@@ -76,8 +76,8 @@ describe("General Coding Improvement Framework — Regression Suite (T1–T10)",
       blockingIssues,
     });
 
-    const emMods = (procedures[0]?.modifiers as Array<{ code: string }>).map((m) => m.code);
-    const secMods = (procedures[2]?.modifiers as Array<{ code: string }>).map((m) => m.code);
+    const emMods = (procedures[0]?.["modifiers"] as Array<{ code: string }>).map((m) => m.code);
+    const secMods = (procedures[2]?.["modifiers"] as Array<{ code: string }>).map((m) => m.code);
     expect(emMods).toContain("57");
     expect(secMods).toContain("51");
     expect(corrections.length).toBeGreaterThanOrEqual(2);
@@ -106,10 +106,10 @@ describe("General Coding Improvement Framework — Regression Suite (T1–T10)",
       blockingIssues,
     });
 
-    expect(procedures[1]?.cpt).toBe("11403");
-    expect(procedures[2]?.cpt).toBe("11402");
-    expect((procedures[1]?.modifiers as Array<{ code: string }>).map((m) => m.code)).toContain("RT");
-    expect((procedures[2]?.modifiers as Array<{ code: string }>).map((m) => m.code)).toEqual(
+    expect(procedures[1]?.["cpt"]).toBe("11403");
+    expect(procedures[2]?.["cpt"]).toBe("11402");
+    expect((procedures[1]?.["modifiers"] as Array<{ code: string }>).map((m) => m.code)).toContain("RT");
+    expect((procedures[2]?.["modifiers"] as Array<{ code: string }>).map((m) => m.code)).toEqual(
       expect.arrayContaining(["LT", "51"]),
     );
   });
@@ -130,8 +130,8 @@ describe("General Coding Improvement Framework — Regression Suite (T1–T10)",
       blockingIssues,
     });
 
-    expect(procedures[0]?.cpt).toBe("20600");
-    expect((procedures[0]?.modifiers as Array<{ code: string }>).map((m) => m.code)).toContain("RT");
+    expect(procedures[0]?.["cpt"]).toBe("20600");
+    expect((procedures[0]?.["modifiers"] as Array<{ code: string }>).map((m) => m.code)).toContain("RT");
   });
 
   it("Law 1, 2 & 5 (ORTH-001A): Enforces bilateral DX pointers parity and removes phantom primary #N findings", () => {
@@ -165,7 +165,7 @@ describe("General Coding Improvement Framework — Regression Suite (T1–T10)",
       report,
     );
     expect(sanitized.removed).toBe(2);
-    expect(sanitized.validation.overall).toBe("VALIDATED");
+    expect(sanitized.validation["overall"]).toBe("VALIDATED");
 
     const claim = buildCanonicalBillableClaim({
       report,

@@ -74,8 +74,9 @@ async function finalChecksWithCoverage(
   const keep = new Set<unknown>(cov.remaining);
   checks.findings = checks.findings.filter((f) => f.area !== "coverage" || keep.has(f));
   for (const msg of cov.applied) {
-    fix.corrections.push({ kind: "coverage_repoint", code: msg.split(":") ?? "", message: msg });
-    checks.findings.push({ severity: "info", area: "coverage", code: msg.split(":") ?? "", message: `Auto-corrected: ${msg}`, suggestion: "Verify against the chart." });
+    const code = msg.split(":")[0] ?? "";
+    fix.corrections.push({ kind: "coverage_repoint", code, message: msg });
+    checks.findings.push({ severity: "info", area: "coverage", code, message: `Auto-corrected: ${msg}`, suggestion: "Verify against the chart." });
   }
   if (checks.coverage) checks.coverage.supported = (checks.coverage.supported ?? 0) + cov.applied.length;
   checks.summary = { errors: checks.findings.filter((f) => f.severity === "error").length, warnings: checks.findings.filter((f) => f.severity === "warning").length };

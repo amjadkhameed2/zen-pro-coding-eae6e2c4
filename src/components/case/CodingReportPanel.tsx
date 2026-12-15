@@ -39,7 +39,7 @@ type CodeReview = {
   issue?: string | null;
   required_change?: string | null;
 };
-type GuidelineCheck = { area: string; status: "PASS" | "WARNING" | "FAIL"; detail: string; fix?: string };
+type GuidelineCheck = { area: string; status: "PASS" | "WARNING" | "FAIL" | "FIXED"; detail: string; fix?: string };
 type DenialRisk = { line?: number | null; risk: string; likelihood?: string; prevention?: string };
 type ComplianceValidation = {
   overall?: "VALIDATED" | "FIX_REQUIRED" | "NOT_BILLABLE" | string;
@@ -394,8 +394,8 @@ export function CodingReportPanel({
       <div className="no-print">
         <Cms1500ClaimPreview
           report={report.report}
-          dos={caseMeta?.date_of_service}
-          payer={caseMeta?.insurance?.payer}
+          dos={caseMeta?.date_of_service ?? null}
+          payer={caseMeta?.insurance?.payer ?? null}
           onExportJson={exportJson}
           onExportExcel={exportCsv}
           onPrintPdf={doPrint}

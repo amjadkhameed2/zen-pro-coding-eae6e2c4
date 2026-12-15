@@ -87,11 +87,11 @@ export async function applyUniversalCmsRules(
           const quoteLower = String(proc.evidence_quote || "").toLowerCase();
           const minMatch = quoteLower.match(/\b(\d+)\s*minutes?\b/);
           const timeRangeMatch = quoteLower.match(/(\d{1,2}):(\d{2})\s*(?:am|pm)?\s*to\s*(\d{1,2}):(\d{2})\s*(?:am|pm)?/i);
-          let documentedMins = minMatch ? parseInt(minMatch[1], 10) : 0;
+          let documentedMins = minMatch ? parseInt(minMatch[1] ?? "0", 10) : 0;
 
           if (!documentedMins && timeRangeMatch) {
-            const startMins = parseInt(timeRangeMatch[1], 10) * 60 + parseInt(timeRangeMatch[2], 10);
-            const endMins = parseInt(timeRangeMatch[3], 10) * 60 + parseInt(timeRangeMatch[4], 10);
+            const startMins = parseInt(timeRangeMatch[1] ?? "0", 10) * 60 + parseInt(timeRangeMatch[2] ?? "0", 10);
+            const endMins = parseInt(timeRangeMatch[3] ?? "0", 10) * 60 + parseInt(timeRangeMatch[4] ?? "0", 10);
             if (endMins > startMins) documentedMins = endMins - startMins;
           }
 

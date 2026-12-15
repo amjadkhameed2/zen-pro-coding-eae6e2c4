@@ -25,6 +25,7 @@ export type Demographics = {
 };
 
 export type Insurance = {
+  payer?: string | null;
   payer_name?: string | null;
   member_id?: string | null;
   group_number?: string | null;

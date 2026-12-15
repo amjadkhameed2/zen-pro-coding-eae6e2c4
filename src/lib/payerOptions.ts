@@ -33,6 +33,11 @@ export const COMMERCIAL_PAYER_OPTIONS = [
   "Workers Compensation",
 ] as const;
 
+export const PAYER_OPTIONS = [
+  ...MEDICARE_PAYER_OPTIONS,
+  ...COMMERCIAL_PAYER_OPTIONS,
+] as const;
+
 export function getPayerRuleset(payerName: string | null | undefined): PayerRuleset {
   const raw = (payerName ?? "").trim();
   const isMedicare = /medicare/i.test(raw) && !/advantage|part c|replacement|\bMA\b/i.test(raw);
