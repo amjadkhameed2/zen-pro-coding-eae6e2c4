@@ -7,7 +7,7 @@ type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
 const s = (v: unknown) => (v == null ? "" : String(v).trim());
 
-export type ReviewArea = "modifier" | "em_level" | "pointer" | "g2211" | "clia" | "ecg" | "global" | "missed_charge";
+export type ReviewArea = "modifier" | "em_level" | "pointer" | "g2211" | "clia" | "ecg" | "global" | "missed_charge" | "evidence";
 export type ReviewFinding = { severity: "error" | "warning" | "info"; area: ReviewArea; code?: string; message: string; suggestion?: string };
 export type ReviewVerdict = "READY_TO_BILL" | "FIX_FIRST";
 export type ClaimReview = { verdict: ReviewVerdict; reasons: string[]; findings: ReviewFinding[]; queries: PhysicianQuery[] };
@@ -39,7 +39,7 @@ export function checkPointers(report: Rec): ReviewFinding[] {
   const dx = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
   const n = dx.length;
   const lines = claimLines(report);
-  const primary = Number(report["primary_diagnosis_index"] ?? 0) || 0;
+  const primary = Math.min(Math.max(0, Number(report["primary_diagnosis_index"] ?? 0) || 0), Math.max(0, n - 1));
   let zeroBased = 0;
   for (const l of lines) {
     const raw = l.pointers;
@@ -48,7 +48,10 @@ export function checkPointers(report: Rec): ReviewFinding[] {
       continue;
     }
     const nums = raw.map((x) => Number(x));
-    if (nums.some((x) => !Number.isInteger(x))) { out.push({ severity: "error", area: "pointer", code: l.code, message: `Line ${l.index + 1} (${l.code}) has a non-numeric diagnosis pointer.`, suggestion: "Use 1-based integers that index the final diagnosis list." }); continue; }
+    if (nums.some((x) => !Number.isInteger(x))) {
+      out.push({ severity: "error", area: "pointer", code: l.code, message: `Line ${l.index + 1} (${l.code}) has a non-numeric diagnosis pointer.`, suggestion: "Use 1-based integers that index the final diagnosis list." });
+      continue;
+    }
     if (nums.includes(0)) zeroBased++;
     if (nums.length > 4) out.push({ severity: "error", area: "pointer", code: l.code, message: `Line ${l.index + 1} (${l.code}) has ${nums.length} diagnosis pointers; the claim form allows 4.`, suggestion: "Keep the 4 most relevant diagnoses." });
     const bad = nums.filter((x) => x < 1 || x > n);
@@ -57,8 +60,9 @@ export function checkPointers(report: Rec): ReviewFinding[] {
   }
   if (zeroBased > 0) out.push({ severity: "error", area: "pointer", message: `${zeroBased} line(s) use pointer 0, which looks like 0-based indexing. Claim-form pointers start at 1.`, suggestion: "Shift the pointers by +1 against the final diagnosis list." });
   const first = lines.find((l) => Array.isArray(l.pointers) && l.pointers.length);
-  if (first && n > 0 && Array.isArray(first.pointers) && Number(first.pointers[0]) !== primary + 1 && (isAnyEm(first.code) || first.index === 0))
+  if (first && n > 1 && Array.isArray(first.pointers) && Number(first.pointers[0]) !== primary + 1 && (isAnyEm(first.code) || first.index === 0)) {
     out.push({ severity: "info", area: "pointer", code: first.code, message: `The first pointer of line ${first.index + 1} is diagnosis ${first.pointers[0]}, but the primary diagnosis is #${primary + 1}.`, suggestion: "Put the primary diagnosis first on the main service line." });
+  }
   return out;
 }
 
@@ -66,10 +70,18 @@ export function checkPointers(report: Rec): ReviewFinding[] {
 export function bilateralPair(report: Rec, line: ClaimLine): [number, number] | null {
   if (!line.modifiers.includes("50")) return null;
   const dx = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
-  const side = (d: Rec) => { const t = `${s(d["icd10_description"])}`.toLowerCase(); return /\bright\b/.test(t) && !/\bleft\b/.test(t) ? "R" : /\bleft\b/.test(t) && !/\bright\b/.test(t) ? "L" : ""; };
-  for (let i = 0; i < dx.length; i++) for (let j = 0; j < dx.length; j++) {
-    const a = s(dx[i]!["icd10_cm"]).toUpperCase(), b = s(dx[j]!["icd10_cm"]).toUpperCase();
-    if (i !== j && side(dx[i]!) === "R" && side(dx[j]!) === "L" && a.length === b.length && a.length >= 6 && a.slice(0, -1) === b.slice(0, -1)) return [i + 1, j + 1];
+  const side = (d: Rec) => {
+    const t = `${s(d["icd10_description"])}`.toLowerCase();
+    return /\bright\b/.test(t) && !/\bleft\b/.test(t) ? "R" : /\bleft\b/.test(t) && !/\bright\b/.test(t) ? "L" : "";
+  };
+  for (let i = 0; i < dx.length; i++) {
+    for (let j = 0; j < dx.length; j++) {
+      const a = s(dx[i]!["icd10_cm"]).toUpperCase();
+      const b = s(dx[j]!["icd10_cm"]).toUpperCase();
+      if (i !== j && side(dx[i]!) === "R" && side(dx[j]!) === "L" && a.length === b.length && a.length >= 6 && a.slice(0, -1) === b.slice(0, -1)) {
+        return [i + 1, j + 1];
+      }
+    }
   }
   return null;
 }
@@ -83,18 +95,71 @@ export function checkDxCoverage(report: Rec): ReviewFinding[] {
     const ptr = Array.isArray(l.pointers) ? (l.pointers as unknown[]).map(Number) : [];
     if (pair) {
       const miss = pair.filter((n) => !ptr.includes(n));
-      if (miss.length) out.push({ severity: "warning", area: "pointer", code: l.code, message: `${l.code} is billed with modifier 50 (bilateral) but its pointers do not include both laterality diagnoses (${pair.map((n) => s(dx[n - 1]?.["icd10_cm"])).join(" and ")}).`, suggestion: "Point the bilateral line at both the right and the left diagnosis." });
+      if (miss.length) {
+        out.push({ severity: "warning", area: "pointer", code: l.code, message: `${l.code} is billed with modifier 50 (bilateral) but its pointers do not include both laterality diagnoses (${pair.map((n) => s(dx[n - 1]?.["icd10_cm"])).join(" and ")}).`, suggestion: "Point the bilateral line at both the right and the left diagnosis." });
+      }
     } else if (l.modifiers.includes("50")) {
       out.push({ severity: "info", area: "pointer", code: l.code, message: `${l.code} has modifier 50 but the report has no right/left diagnosis pair for it.`, suggestion: "Confirm both sides are documented and coded (or use a bilateral ICD-10 code where one exists)." });
     }
   }
-  const primary = Number(report["primary_diagnosis_index"] ?? 0) || 0;
+  const primary = Math.min(Math.max(0, Number(report["primary_diagnosis_index"] ?? 0) || 0), Math.max(0, dx.length - 1));
   const used = new Set<number>();
   for (const l of lines) if (Array.isArray(l.pointers)) for (const n of l.pointers as unknown[]) used.add(Number(n));
-  if (lines.length) dx.forEach((d, i) => {
-    if (used.has(i + 1)) return;
-    out.push({ severity: i === primary ? "warning" : "info", area: "pointer", code: s(d["icd10_cm"]), message: `Diagnosis ${s(d["icd10_cm"])} (#${i + 1}) is not linked to any service line.`, suggestion: "Link it to the line it supports, or remove it if it is not reportable for this claim." });
-  });
+  if (lines.length) {
+    dx.forEach((d, i) => {
+      if (used.has(i + 1)) return;
+      out.push({ severity: i === primary ? "warning" : "info", area: "pointer", code: s(d["icd10_cm"]), message: `Diagnosis ${s(d["icd10_cm"])} (#${i + 1}) is not linked to any service line.`, suggestion: "Link it to the line it supports, or remove it if it is not reportable for this claim." });
+    });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ Law 4: Verbatim & Context-Complete Evidence Verifier
+function normWs(str: string): string {
+  return str.toLowerCase().replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function verifyEvidenceQuotes(report: Rec, recordText: string): ReviewFinding[] {
+  const out: ReviewFinding[] = [];
+  if (!recordText) return out;
+  const normSource = normWs(recordText);
+
+  const checkItem = (kind: "Procedure" | "Diagnosis", code: string, item: Rec) => {
+    const rawQuote = s(item["evidence_quote"]);
+    if (!rawQuote) {
+      item["evidence_verified"] = false;
+      out.push({ severity: "error", area: "evidence", code, message: `${kind} ${code} has no verbatim evidence quote.` });
+      return;
+    }
+    if (/(\.{3}|…)/.test(rawQuote)) {
+      item["evidence_verified"] = false;
+      out.push({ severity: "error", area: "evidence", code, message: `${kind} ${code} evidence quote contains ellipsis truncation ("..."), which is prohibited.` });
+      return;
+    }
+    const normQuote = normWs(rawQuote);
+    const pos = normSource.indexOf(normQuote);
+    if (pos === -1) {
+      item["evidence_verified"] = false;
+      out.push({ severity: "error", area: "evidence", code, message: `${kind} ${code} evidence quote is not a verbatim substring of the source record.` });
+      return;
+    }
+    const trailing = normSource.slice(pos + normQuote.length, pos + normQuote.length + 120);
+    if (/^\s*[,;.]?\s*(however|but|without|no evidence of|ruled out|deferred|cancelled)\b/i.test(trailing)) {
+      item["evidence_verified"] = false;
+      out.push({ severity: "warning", area: "evidence", code, message: `${kind} ${code} evidence quote stops right before a qualifying/contradicting clause ("${trailing.slice(0, 60).trim()}").` });
+      return;
+    }
+    item["evidence_verified"] = true;
+  };
+
+  for (const p of (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec)) {
+    const code = s(p["cpt"] || p["hcpcs"]).toUpperCase();
+    if (code) checkItem("Procedure", code, p);
+  }
+  for (const d of (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec)) {
+    const code = s(d["icd10_cm"]).toUpperCase();
+    if (code) checkItem("Diagnosis", code, d);
+  }
   return out;
 }
 
@@ -118,8 +183,9 @@ export function checkG2211(report: Rec, payer: string | null | undefined, record
   const chronic = Array.isArray(mdm?.["problems"]) && (mdm!["problems"] as unknown[]).some((p) => isRec(p) && /chronic/.test(s(p["type"])));
   const preventiveOther = lines.some((l) => PREVENTIVE_OTHER.test(l.code));
   if (g && !em) out.push({ severity: "error", area: "g2211", code: "G2211", message: "G2211 is an add-on to an office/outpatient E/M (99202-99215) and no such E/M is on the claim.", suggestion: "Remove G2211 or add the E/M it belongs to." });
-  if (g && em && em.modifiers.includes("25") && !preventiveOther)
+  if (g && em && em.modifiers.includes("25") && !preventiveOther) {
     out.push({ severity: "warning", area: "g2211", code: "G2211", message: "G2211 is on an E/M that carries modifier 25. Medicare pays G2211 with modifier 25 only when the other service is a preventive service, annual wellness visit or vaccine administration.", suggestion: "Remove G2211 here, or confirm the current-year CMS exception applies." });
+  }
   if (!g && em && isTraditionalMedicare(payer, recordText)) {
     if (em.modifiers.includes("25") && !preventiveOther) out.push({ severity: "info", area: "g2211", code: "G2211", message: "G2211 was not suggested because the E/M carries modifier 25 with a non-preventive procedure." });
     else if (chronic) out.push({ severity: "info", area: "g2211", code: "G2211", message: "Medicare office E/M with a chronic condition managed: G2211 (visit complexity add-on) may be reportable when the practice is the continuing focal point of care.", suggestion: "Add G2211 only if the documentation supports an ongoing longitudinal relationship." });
@@ -146,10 +212,12 @@ export function checkClia(report: Rec, recordText: string): ReviewFinding[] {
 export function checkEcg(report: Rec, recordText: string): ReviewFinding[] {
   const out: ReviewFinding[] = [];
   for (const l of claimLines(report)) {
-    if (l.code === "93000" && FACILITY_POS.has(l.pos))
+    if (l.code === "93000" && FACILITY_POS.has(l.pos)) {
       out.push({ severity: "warning", area: "ecg", code: l.code, message: `93000 (global ECG) is billed with a facility place of service (${l.pos}).`, suggestion: "In a facility the practice normally bills only the professional component 93010." });
-    if (l.code === "93010" && l.pos === "11" && /tracing (was )?(obtained|performed|done)[^.\n]*(office|clinic)|(office|in-office) (ecg|ekg)/i.test(recordText))
+    }
+    if (l.code === "93010" && l.pos === "11" && /tracing (was )?(obtained|performed|done)[^.\n]*(office|clinic)|(office|in-office) (ecg|ekg)/i.test(recordText)) {
       out.push({ severity: "info", area: "ecg", code: l.code, message: "93010 (interpretation only) is billed in the office while the note says the tracing was obtained in the office.", suggestion: "If the practice also performed the tracing, 93000 (global) is the correct code." });
+    }
   }
   return out;
 }
@@ -162,10 +230,11 @@ export function checkEmWithProcedure(lines: Array<{ code: string; modifiers: str
   const major = procs.find((l) => globByCode.get(l.code) === "090");
   for (const e of lines.filter((l) => isAnyEm(l.code))) {
     const m = e.modifiers;
-    if (major && !m.some((x) => ["25", "57", "24"].includes(x)))
+    if (major && !m.some((x) => ["25", "57", "24"].includes(x))) {
       out.push({ severity: "warning", area: "global", code: e.code, message: `${e.code} is billed with ${major.code} (90-day global) without modifier 57 (decision for surgery) or 25.`, suggestion: "Use 57 when the visit decided on the major procedure, 25 for a separate problem, 24 for an unrelated post-op visit." });
-    else if (!major && !m.some((x) => ["25", "57", "24"].includes(x)))
+    } else if (!major && !m.some((x) => ["25", "57", "24"].includes(x))) {
       out.push({ severity: "warning", area: "global", code: e.code, message: `${e.code} is billed with ${procs[0]!.code} (${globByCode.get(procs[0]!.code)}-day global) without modifier 25.`, suggestion: "Append 25 only when the E/M is significant and separately identifiable." });
+    }
   }
   return out;
 }
@@ -183,7 +252,12 @@ export function scanDocQuality(recordText: string, dxCodes: string[]): Q[] {
   const out: Q[] = [];
   const lines = recordText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const seen = new Set<string>();
-  const add = (q: Q) => { if (!seen.has(q.topic)) { seen.add(q.topic); out.push(q); } };
+  const add = (q: Q) => {
+    if (!seen.has(q.topic)) {
+      seen.add(q.topic);
+      out.push(q);
+    }
+  };
 
   if (dxCodes.some((c) => DIABETES.test(c)) && !dxCodes.some((c) => /^E1[0-3]\.64|^E16\./.test(c))) {
     const l = lines.find((x) => /hypoglyc/i.test(x) && !NEG_HYPO.test(x));
@@ -191,10 +265,11 @@ export function scanDocQuality(recordText: string, dxCodes: string[]): Q[] {
   }
 
   for (const l of lines) {
-    if (/(\.{3}|…)/.test(l) && !/\b(etc|e\.g)\.{3}/i.test(l) && l.length < 400)
+    if (/(\.{3}|…)/.test(l) && !/\b(etc|e\.g)\.{3}/i.test(l) && l.length < 400) {
       add({ topic: `Unclear statement: ${l.replace(/\s+/g, " ").slice(0, 50)}`, question: `This line looks incomplete or contradictory: "${l.slice(0, 160)}". Please clarify what was ordered, prescribed or decided.`, options: [], evidence: l });
-    else if (/\b(add|start|initiate|begin|prescribe|order)\b[^.\n]{0,40}\bdeferred\b|\bdeferred\b[^.\n]{0,20}\b(prior authorization|PA)\b/i.test(l))
+    } else if (/\b(add|start|initiate|begin|prescribe|order)\b[^.\n]{0,40}\bdeferred\b|\bdeferred\b[^.\n]{0,20}\b(prior authorization|PA)\b/i.test(l)) {
       add({ topic: `Order status unclear: ${l.replace(/\s+/g, " ").slice(0, 50)}`, question: `"${l.slice(0, 160)}" Was this medication/service ordered today or deferred to a later visit?`, options: ["Ordered today", "Deferred to a later visit", "Other (please specify)"], evidence: l });
+    }
   }
 
   const medStart = lines.findIndex((l) => /^medications?\b/i.test(l));
@@ -249,23 +324,38 @@ export type ReviewInput = {
   extraFindings?: ReviewFinding[];
 };
 
-const BLOCKING_AREAS = new Set(["dx_guard", "modifier", "pointer", "clia", "g2211", "ecg", "global", "missed_charge", "em_level", "excludes1", "context", "addon"]);
+const BLOCKING_AREAS = new Set(["dx_guard", "modifier", "pointer", "clia", "g2211", "ecg", "global", "missed_charge", "em_level", "excludes1", "context", "addon", "evidence"]);
 
-function emHoldFindings(a: ReviewInput): ReviewFinding[] {
+function emHoldEvaluation(a: ReviewInput): { finding: ReviewFinding; query: PhysicianQuery } | null {
   const h = emHeldByProviderStatement(a.report, a.extracted, a.recordText, isTraditionalMedicare(a.payer, a.recordText));
-  if (!h) return [];
-  return [{ severity: "warning", area: "em_level", code: h.code, message: `${h.code} was kept: the provider documents "${h.stated}" MDM, but the element count (problems/data/risk) only reaches ${h.computed}.`, suggestion: "Confirm the problem addressed and risk/data support it." }];
+  if (!h) return null;
+  const msg = `${h.code} was preserved (physician documentation wins): provider explicitly documented "${h.stated}" complexity MDM, while structured grid elements reached ${h.computed}.`;
+  return {
+    finding: { severity: "warning", area: "em_level", code: h.code, message: msg, suggestion: "Confirm documented complexity elements or respond to the physician query before final billing." },
+    query: {
+      topic: `E/M Complexity Clarification (${h.code})`,
+      question: `Physician note documents "${h.stated}" complexity MDM supporting ${h.code}, whereas extracted problem/data/risk elements computed to ${h.computed}. Please confirm the clinical rationale for ${h.stated} complexity MDM or select the appropriate E/M level.`,
+      options: [
+        `Confirm ${h.code} (${h.stated} complexity MDM supported by clinical judgment/risk)`,
+        `Downcode to computed ${h.computed} MDM level`,
+        "Unable to determine",
+      ],
+      evidence: `Documented MDM: ${h.stated}; Computed MDM: ${h.computed}`,
+    },
+  };
 }
 
 export function reviewClaim(a: ReviewInput): ClaimReview {
   const dx = (Array.isArray(a.report["diagnoses"]) ? a.report["diagnoses"] : []).filter(isRec).map((d) => s(d["icd10_cm"]).toUpperCase()).filter(Boolean);
   const lines = claimLines(a.report);
   const billed: Billed[] = lines.map((l) => ({ code: l.code, modifiers: l.modifiers }));
+  const emHold = emHoldEvaluation(a);
 
   const findings: ReviewFinding[] = [
     ...checkPointers(a.report),
     ...checkDxCoverage(a.report),
-    ...emHoldFindings(a),
+    ...verifyEvidenceQuotes(a.report, a.recordText),
+    ...(emHold ? [emHold.finding] : []),
     ...checkG2211(a.report, a.payer, a.recordText, a.extracted),
     ...checkClia(a.report, a.recordText),
     ...checkEcg(a.report, a.recordText),
@@ -274,6 +364,7 @@ export function reviewClaim(a: ReviewInput): ClaimReview {
   const missed = scanMissedCharges(a.recordText, billed);
   for (const m of missed) findings.push({ severity: "warning", area: "missed_charge", code: m.code, message: m.message, suggestion: m.suggestion });
   const queries: Q[] = [
+    ...(emHold ? [emHold.query] : []),
     ...missed.map((m) => ({ topic: `Possible missed charge ${m.code}`, question: `${m.message} ${m.suggestion}`, options: [] as string[] })),
     ...scanDocQuality(a.recordText, dx),
   ];
@@ -287,7 +378,7 @@ export function reviewClaim(a: ReviewInput): ClaimReview {
   return { verdict: unique.length ? "FIX_FIRST" : "READY_TO_BILL", reasons: unique.slice(0, 25), findings, queries };
 }
 
-// ------------------------------------------------------------------ E/M auto-correction
+// ------------------------------------------------------------------ Law 3: Physician Documentation Wins (Never Silent Downcode)
 const LEVEL_RANK: Record<string, number> = { straightforward: 0, low: 1, moderate: 2, high: 3 };
 export function statedMdmLevel(text: string): string | null {
   const m = /(?:medical\s+decision[- ]making|\bMDM\b)[^.]{0,60}?\b(straightforward|low|moderate|high)(?:\s+complexity)?\b/i.exec(text);
@@ -316,11 +407,13 @@ export function emHeldByProviderStatement(report: Rec, extracted: unknown, recor
 }
 
 export function autoCorrectEm(report: Rec, extracted: unknown, medicare?: boolean, recordText = ""): { report: Rec; change: { from: string; to: string; reason: string } | null } {
-  if (recordText && emHeldByProviderStatement(report, extracted, recordText, medicare)) return { report, change: null };
+  // Law 3: NEVER silently downcode when physician explicitly documented a higher MDM complexity level
+  if (recordText && emHeldByProviderStatement(report, extracted, recordText, medicare)) {
+    return { report, change: null };
+  }
   const r = computeReportEm(report, extracted, medicare);
   if (!r) return { report, change: null };
 
-  // Also align an undercoded E/M when the note explicitly documents a higher MDM complexity level
   const mi = isRec(extracted) && isRec(extracted["mdm_inputs"]) ? (extracted["mdm_inputs"] as Rec) : {};
   const stated = statedMdmLevel(recordText) ?? (typeof mi["documented_level"] === "string" ? (mi["documented_level"] as string) : null);
   const shouldAlignUp = r.audit.status === "undercoded" && !!stated;
@@ -347,6 +440,7 @@ const CODE_IN_TEXT = /\b(\d{4}[0-9FTU]|[A-V]\d{4})\b/g;
 
 const VALID_POS = new Set(["02","03","04","05","06","07","08","09","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","31","32","33","34","41","42","49","50","51","52","53","54","55","56","57","58","60","61","62","65","71","72","81","99"]);
 const POS_TEXT = /place of service|\bPOS\b/i;
+const PHANTOM_PRIMARY_RE = /primary(?:\s+diagnosis)?\s+is\s+#(\d+)/i;
 
 export function posIsConsistent(report: Rec, recordText: string): boolean {
   const lines = claimLines(report);
@@ -358,9 +452,23 @@ export function sanitizeValidation(validation: unknown, report: Rec, recordText 
   if (!isRec(validation)) return { validation: {}, removed: 0 };
   const present = new Set<string>();
   const dxPresent = new Set<string>();
-  for (const l of claimLines(report)) { present.add(l.code); l.modifiers.forEach((m) => present.add(m)); }
-  for (const d of (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec)) dxPresent.add(s(d["icd10_cm"]).toUpperCase());
+  const dxList = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
+  const primaryOneBased = Math.min(Math.max(0, Number(report["primary_diagnosis_index"] ?? 0) || 0), Math.max(0, dxList.length - 1)) + 1;
+
+  for (const l of claimLines(report)) {
+    present.add(l.code);
+    l.modifiers.forEach((m) => present.add(m));
+  }
+  for (const d of dxList) dxPresent.add(s(d["icd10_cm"]).toUpperCase());
+
   const absentIn = (t: string) => [...t.matchAll(CODE_IN_TEXT)].map((m) => m[1]!.toUpperCase()).some((c) => !present.has(c));
+  const isPhantomPrimary = (t: string) => {
+    const m = PHANTOM_PRIMARY_RE.exec(t);
+    if (!m) return false;
+    const claimed = Number(m[1]);
+    return claimed > dxList.length || claimed !== primaryOneBased;
+  };
+
   let removed = 0;
   const v: Rec = { ...validation };
   const posOk = posIsConsistent(report, recordText);
@@ -379,13 +487,37 @@ export function sanitizeValidation(validation: unknown, report: Rec, recordText 
   if (Array.isArray(v["guideline_checks"])) {
     v["guideline_checks"] = (v["guideline_checks"] as unknown[]).map((g) => {
       if (!isRec(g)) return g;
-      if (posOk && s(g["status"]).toUpperCase() === "FAIL" && posGeneric(JSON.stringify(g))) { removed++; return { ...g, status: "PASS", detail: `${s(g["detail"])} (POS is a valid CMS code and matches the record)` }; }
-      if (s(g["status"]).toUpperCase() === "FAIL" && absentIn(`${s(g["detail"])} ${s(g["fix"])}`)) { removed++; return { ...g, status: "FIXED", detail: `${s(g["detail"])} (already corrected in the final report)` }; }
+      const blob = `${s(g["detail"])} ${s(g["fix"])}`;
+      if (isPhantomPrimary(blob)) {
+        removed++;
+        return { ...g, status: "PASS", detail: `Primary diagnosis is #${primaryOneBased} (verified within bounds).` };
+      }
+      if (posOk && s(g["status"]).toUpperCase() === "FAIL" && posGeneric(JSON.stringify(g))) {
+        removed++;
+        return { ...g, status: "PASS", detail: `${s(g["detail"])} (POS is a valid CMS code and matches the record)` };
+      }
+      if (s(g["status"]).toUpperCase() === "FAIL" && absentIn(blob)) {
+        removed++;
+        return { ...g, status: "FIXED", detail: `${s(g["detail"])} (already corrected in the final report)` };
+      }
       return g;
     });
   }
-  if (Array.isArray(v["denial_risks"])) v["denial_risks"] = (v["denial_risks"] as unknown[]).filter((d) => { const gone = isRec(d) && absentIn(`${s(d["risk"])} ${s(d["prevention"])}`); if (gone) removed++; return !gone; });
-  if (Array.isArray(v["required_changes"])) v["required_changes"] = (v["required_changes"] as unknown[]).filter((t) => { const gone = typeof t === "string" && (absentIn(t) || (posOk && posGeneric(t))); if (gone) removed++; return !gone; });
+  if (Array.isArray(v["denial_risks"])) {
+    v["denial_risks"] = (v["denial_risks"] as unknown[]).filter((d) => {
+      const blob = isRec(d) ? `${s(d["risk"])} ${s(d["prevention"])}` : "";
+      const gone = isRec(d) && (absentIn(blob) || isPhantomPrimary(blob));
+      if (gone) removed++;
+      return !gone;
+    });
+  }
+  if (Array.isArray(v["required_changes"])) {
+    v["required_changes"] = (v["required_changes"] as unknown[]).filter((t) => {
+      const gone = typeof t === "string" && (absentIn(t) || isPhantomPrimary(t) || (posOk && posGeneric(t)));
+      if (gone) removed++;
+      return !gone;
+    });
+  }
 
   const stillBad =
     (Array.isArray(v["code_reviews"]) && (v["code_reviews"] as unknown[]).some((c) => isRec(c) && /NOT_BILLABLE|INVALID|REJECT/i.test(s(c["verdict"])))) ||
