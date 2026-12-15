@@ -66,17 +66,17 @@ export const sendChatMessage = createServerFn({ method: "POST" })
     ]);
 
     const recordText = (docs.data ?? [])
-      .map((d) => `--- ${d.filename} ---\n${d.filtered_text || d.ocr_text}`)
+      .map((d) => `--- ${d.filename} ---\n${d.ocr_text || d.filtered_text}`)
       .join("\n\n")
-      .slice(0, 80_000);
+      .slice(0, 700_000);
     const extracted = ext.data?.[0]?.data ?? null;
     const report = rep.data?.[0]?.report ?? null;
     const casePayer = (caseRes.data?.payer as string | null) ?? null;
 
     // De-identify everything that leaves for the AI provider; restore the reply locally.
     const privacy = await applyPrivacy(context.supabase, context.userId, data.caseId, recordText || "(no documents transcribed yet)");
-    const scrubbedExtracted = extracted ? privacy.scrub(JSON.stringify(extracted, null, 2).slice(0, 40_000)) : "(not extracted yet)";
-    const scrubbedReport = report ? privacy.scrub(JSON.stringify(report, null, 2).slice(0, 40_000)) : "(not coded yet)";
+    const scrubbedExtracted = extracted ? privacy.scrub(JSON.stringify(extracted, null, 2).slice(0, 150_000)) : "(not extracted yet)";
+    const scrubbedReport = report ? privacy.scrub(JSON.stringify(report, null, 2).slice(0, 150_000)) : "(not coded yet)";
 
     const systemContext = `${CASE_CHAT_SYSTEM_PROMPT}
 
