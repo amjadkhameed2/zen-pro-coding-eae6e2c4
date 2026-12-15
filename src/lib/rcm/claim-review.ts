@@ -407,7 +407,6 @@ export function emHeldByProviderStatement(report: Rec, extracted: unknown, recor
 }
 
 export function autoCorrectEm(report: Rec, extracted: unknown, medicare?: boolean, recordText = ""): { report: Rec; change: { from: string; to: string; reason: string } | null } {
-  // Law 3: NEVER silently downcode when physician explicitly documented a higher MDM complexity level
   if (recordText && emHeldByProviderStatement(report, extracted, recordText, medicare)) {
     return { report, change: null };
   }
@@ -436,7 +435,8 @@ export function autoCorrectEm(report: Rec, extracted: unknown, medicare?: boolea
 }
 
 // ------------------------------------------------------------------ clean the AI validation block
-const CODE_IN_TEXT = /\b(\d{4}[0-9FTU]|[A-V]\d{4})\b/g;
+const CPT_IN_TEXT = /\b(\d{4}[0-9FTU]|[A-V]\d{4})\b/g;
+const ICD_IN_TEXT = /\b([A-TV-Z]\d{2}(?:\.[A-Z0-9]{1,4})?)\b/g;
 
 const VALID_POS = new Set(["02","03","04","05","06","07","08","09","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","31","32","33","34","41","42","49","50","51","52","53","54","55","56","57","58","60","61","62","65","71","72","81","99"]);
 const POS_TEXT = /place of service|\bPOS\b/i;
@@ -461,7 +461,11 @@ export function sanitizeValidation(validation: unknown, report: Rec, recordText 
   }
   for (const d of dxList) dxPresent.add(s(d["icd10_cm"]).toUpperCase());
 
-  const absentIn = (t: string) => [...t.matchAll(CODE_IN_TEXT)].map((m) => m[1]!.toUpperCase()).some((c) => !present.has(c));
+  const absentIn = (t: string) => {
+    const missingCpt = [...t.matchAll(CPT_IN_TEXT)].map((m) => m[1]!.toUpperCase()).some((c) => !present.has(c));
+    const missingIcd = [...t.matchAll(ICD_IN_TEXT)].map((m) => m[1]!.toUpperCase()).some((c) => !dxPresent.has(c));
+    return missingCpt || missingIcd;
+  };
   const isPhantomPrimary = (t: string) => {
     const m = PHANTOM_PRIMARY_RE.exec(t);
     if (!m) return false;
