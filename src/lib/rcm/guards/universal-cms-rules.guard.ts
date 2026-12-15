@@ -1,6 +1,9 @@
 // src/lib/rcm/guards/universal-cms-rules.guard.ts
 import { resolveCptByDescriptorAndSize } from "./turso-grounding";
 
+const FACE_ANATOMY_RE = /\b(face|facial|forehead|eyebrow|eyelid|cheek|chin|nose|nasal|lip|ear|auricle|mucous\s+membrane)\b/i;
+const VACCINE_PRODUCT_RE = /^90(47[6-9]|[567]\d\d)$/;
+
 export async function applyUniversalCmsRules(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   turso: any,
@@ -10,18 +13,151 @@ export async function applyUniversalCmsRules(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   corrections: any[],
   blockingIssues: string[],
-  dosIso?: string
+  dosIso?: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  diagnoses: any[] = [],
 ) {
   if (!turso?.execute) return;
   const normSource = sourceNote.toLowerCase().replace(/\s+/g, " ");
   const dosCompact = String(dosIso || new Date().toISOString().slice(0, 10)).replace(/-/g, "");
+
+  // 0. GENERAL VACCINE vs. THERAPEUTIC INJECTION RULE (AMA CPT):
+  // When a vaccine product (90476-90759) is billed alongside 96372 (therapeutic injection),
+  // replace 96372 with the proper immunization administration CPT from Turso `cpt_codes` and link Z23.
+  const hasVaccineLine = procedures.some((p: any) => VACCINE_PRODUCT_RE.test(String(p.cpt || "")));
+  if (hasVaccineLine) {
+    let z23Idx = diagnoses.findIndex((d: any) => String(d.icd10_cm || "").toUpperCase() === "Z23");
+    if (z23Idx === -1) {
+      const vacQuote =
+        String(procedures.find((p: any) => VACCINE_PRODUCT_RE.test(String(p.cpt || "")))?.evidence_quote || "").trim() ||
+        "immunization";
+      diagnoses.push({
+        icd10_cm: "Z23",
+        icd10_description: "Encounter for immunization",
+        status: "active",
+        evidence_quote: vacQuote,
+        evidence_verified: true,
+        confidence: "High",
+        supports_medical_necessity: true,
+      });
+      z23Idx = diagnoses.length - 1;
+    }
+    const z23Ptr = z23Idx + 1;
+
+    const ageMatch = /\b(\d{1,3})[- ]year[- ]old\b/i.exec(sourceNote);
+    const age = ageMatch ? Number(ageMatch[1]) : 18;
+    const adminKeywords = age <= 18 && /\bcounsel/i.test(normSource)
+      ? ["immunization administration", "counseling"]
+      : ["immunization administration", "1 vaccine"];
+    const adminCpt = await resolveCptByDescriptorAndSize(turso, {
+      requiredKeywords: adminKeywords,
+      excludedKeywords: ["each additional", "intranasal", "oral"],
+    });
+
+    for (const proc of procedures) {
+      const code = String(proc.cpt || "");
+      if (VACCINE_PRODUCT_RE.test(code)) {
+        proc.dx_pointers = [z23Ptr];
+      }
+      if (code === "96372" && adminCpt) {
+        proc.cpt = adminCpt.hcpcs;
+        proc.description = adminCpt.description;
+        proc.dx_pointers = [z23Ptr];
+        proc.modifiers = (proc.modifiers || []).filter((m: any) => String(m.code) !== "51");
+        corrections.push({
+          line: proc.line_number,
+          code: adminCpt.hcpcs,
+          before: "96372",
+          after: adminCpt.hcpcs,
+          rule_ref: "AMA CPT Immunization Administration vs. Therapeutic Injection (96372)",
+          reason: `Replaced therapeutic injection 96372 with immunization administration ${adminCpt.hcpcs} from Turso cpt_codes and linked Z23.`,
+          applied_by: "RuleEngine",
+          timestamp: new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  // 0b. GENERAL COVERAGE RECOVERY (Law 2):
+  // Ensure every documented active repairable wound diagnosis or Z23 immunization has a supporting service line.
+  for (let dxIdx = 0; dxIdx < diagnoses.length; dxIdx++) {
+    const dx = diagnoses[dxIdx];
+    const dxCode = String(dx.icd10_cm || "").toUpperCase();
+    const dxDesc = String(dx.icd10_description || "").toLowerCase();
+    const dxQuote = String(dx.evidence_quote || "").toLowerCase();
+    const oneBasedPtr = dxIdx + 1;
+
+    const hasSupportingLine = procedures.some(
+      (p: any) =>
+        Array.isArray(p.dx_pointers) &&
+        p.dx_pointers.includes(oneBasedPtr) &&
+        !/^99(2\d\d|[34]\d\d)$/.test(String(p.cpt || "")),
+    );
+
+    if (hasSupportingLine) continue;
+
+    if ((dxDesc.includes("laceration") || dxDesc.includes("open wound")) && /\b(repair|closure|sutur)\b/.test(normSource)) {
+      const isFace = FACE_ANATOMY_RE.test(`${dxDesc} ${dxQuote}`);
+      const siteWords = isFace
+        ? ["forehead", "face", "eyebrow", "eyelid", "cheek", "chin", "nose", "lip", "ear"]
+        : ["forearm", "arm", "hand", "finger", "leg", "thigh", "foot", "toe", "scalp", "neck", "trunk"];
+      const matchingNoteLine = sourceNote
+        .split(/\r?\n/)
+        .find((l) => siteWords.some((w) => l.toLowerCase().includes(w)) && /(\d+(?:\.\d+)?)\s*cm\b/i.test(l) && /\b(repair|closure|suture)\b/i.test(l))
+        ?? sourceNote.split(/\r?\n/).find((l) => siteWords.some((w) => l.toLowerCase().includes(w)) && /(\d+(?:\.\d+)?)\s*cm\b/i.test(l));
+
+      const sizeMatch = matchingNoteLine ? /(\d+(?:\.\d+)?)\s*cm\b/i.exec(matchingNoteLine) : null;
+      const sizeCm = sizeMatch ? parseFloat(sizeMatch[1]!) : null;
+      const isSimple =
+        /\bsimple\b/i.test(matchingNoteLine ?? normSource) &&
+        !/\b(deep\s+layer|fascia|muscle\s+closure|subcutaneous\s+sutures)\b/.test(normSource);
+
+      const complexityKw = isSimple ? "simple repair" : "intermediate repair";
+      const siteKw = isFace ? "face" : "extremities";
+
+      const dbCpt = await resolveCptByDescriptorAndSize(turso, {
+        requiredKeywords: [complexityKw, siteKw],
+        sizeCm,
+      });
+
+      if (dbCpt) {
+        const newLineNum = procedures.length + 1;
+        const pos = String(procedures[0]?.place_of_service || "11");
+        procedures.push({
+          cpt: dbCpt.hcpcs,
+          hcpcs: null,
+          units: { value: 1, source: "Clinical Plan", rationale: "Documented wound repair" },
+          modifiers: [],
+          reasoning: `Documented ${complexityKw} of ${isFace ? "facial/forehead" : "extremity/trunk"} wound (${sizeCm ?? ""} cm).`,
+          confidence: "High",
+          source_ref: "Plan",
+          description: dbCpt.description,
+          dx_pointers: [oneBasedPtr],
+          line_number: newLineNum,
+          evidence_quote: (matchingNoteLine ?? String(dx.evidence_quote || "")).trim(),
+          place_of_service: pos,
+          evidence_verified: true,
+        });
+        corrections.push({
+          line: newLineNum,
+          code: dbCpt.hcpcs,
+          before: "(missing repair)",
+          after: dbCpt.hcpcs,
+          rule_ref: "Coverage Invariant P2/P4 + CMS CPT Descriptor Match",
+          reason: `Auto-added ${dbCpt.hcpcs} from Turso cpt_codes for documented repair linked to ${dxCode}.`,
+          applied_by: "RuleEngine",
+          timestamp: new Date().toISOString(),
+        });
+      }
+    }
+  }
 
   for (const proc of procedures) {
     const code = String(proc.cpt || proc.hcpcs || "").trim().toUpperCase();
     if (!code) continue;
     const units = Number(proc.units?.value ?? 1);
 
-    // 1. UNIVERSAL HCPCS TERMINATION & FUZZY-INGREDIENT AUTO-REPLACEMENT (via `hcpcs_codes`)
+    // 1. UNIVERSAL HCPCS TERMINATION & FUZZY-INGREDIENT AUTO-REPLACEMENT
     if (proc.hcpcs) {
       try {
         const hRes = await turso.execute({
@@ -86,8 +222,7 @@ export async function applyUniversalCmsRules(
             blockingIssues.push(`CPT ${proc.cpt} has CMS status '${status}' (Deleted/Invalid for Medicare).`);
           }
 
-          // General CMS PFS `mult_proc` Indicator Guard:
-          // CMS PFS mult_proc === '0' means NO multiple procedure reduction applies (e.g., vaccines, E/M, add-ons).
+          // General CMS PFS `mult_proc` Indicator Guard (mult_proc === '0' prohibits Modifier 51)
           if (multProc === "0" && Array.isArray(proc.modifiers)) {
             const had51 = proc.modifiers.some((m: any) => String(m.code) === "51");
             if (had51) {
@@ -108,15 +243,16 @@ export async function applyUniversalCmsRules(
           const quoteLower = String(proc.evidence_quote || "").toLowerCase();
 
           // 2a. General Wound Repair Descriptor & Size-Range Verification against Turso `cpt_codes`
-          if (officialDesc.includes("repair of")) {
+          // Matches both "Simple repair of superficial wounds..." and "Repair, intermediate, wounds of..."
+          if (/\brepair\b/.test(officialDesc) && /\bwounds?\b/.test(officialDesc)) {
             const isSimpleDoc =
               /\bsimple\b/.test(quoteLower) ||
               (/\bsimple\s+repair\b/.test(normSource) && !/\b(deep\s+layer|fascia|muscle\s+closure|subcutaneous\s+sutures)\b/.test(normSource));
-            const isFaceSite = /\b(face|forehead|eyebrow|eyelid|cheek|chin|nose|nasal|lip|ear|mucous\s+membrane)\b/.test(quoteLower);
+            const isFaceSite = FACE_ANATOMY_RE.test(quoteLower);
             const sizeMatch = /(\d+(?:\.\d+)?)\s*cm\b/.exec(quoteLower);
             const sizeCm = sizeMatch ? parseFloat(sizeMatch[1]!) : null;
 
-            const complexityKw = isSimpleDoc ? "simple repair" : officialDesc.includes("complex") ? "complex repair" : "intermediate repair";
+            const complexityKw = isSimpleDoc ? "simple repair" : officialDesc.includes("complex") ? "complex repair" : "intermediate";
             const siteKw = isFaceSite ? "face" : "extremities";
 
             const dbMatch = await resolveCptByDescriptorAndSize(turso, {
@@ -141,7 +277,7 @@ export async function applyUniversalCmsRules(
             }
           }
 
-          // 2b. General Vaccine Product Descriptor Verification (e.g. Tdap vs Td by official CMS descriptor)
+          // 2b. General Vaccine Product Descriptor Verification (Tdap vs Td by official CMS descriptor)
           if (officialDesc.includes("toxoids") || officialDesc.includes("vaccine")) {
             const mentionsTdap = /\btdap\b|acellular\s+pertussis/.test(normSource);
             if (mentionsTdap && !officialDesc.includes("acellular pertussis")) {
@@ -167,7 +303,7 @@ export async function applyUniversalCmsRules(
             }
           }
 
-          // 2c. Dynamic Duration Parser (minutes or start/stop clock time)
+          // 2c. Dynamic Duration Parser
           const minMatch = quoteLower.match(/\b(\d+)\s*minutes?\b/);
           const timeRangeMatch = quoteLower.match(/(\d{1,2}):(\d{2})\s*(?:am|pm)?\s*to\s*(\d{1,2}):(\d{2})\s*(?:am|pm)?/i);
           let documentedMins = minMatch ? parseInt(minMatch[1] ?? "0", 10) : 0;
@@ -178,7 +314,6 @@ export async function applyUniversalCmsRules(
             if (endMins > startMins) documentedMins = endMins - startMins;
           }
 
-          // General IV Push -> IV Infusion Upgrade (>15 mins documented)
           const isPushCode = officialDesc.includes("iv push") || officialDesc.includes("intravenous push");
           if (isPushCode && (documentedMins > 15 || quoteLower.includes("infused intravenously"))) {
             const claimAlreadyHasInitialInfusion = procedures.some(
@@ -227,7 +362,6 @@ export async function applyUniversalCmsRules(
             }
           }
 
-          // Dynamic Hydration Minimum Time Check (>30 mins required)
           if (officialDesc.includes("hydration") && documentedMins > 0 && documentedMins <= 30) {
             blockingIssues.push(
               `CPT ${proc.cpt} (${cRow.description}): Documented hydration is ${documentedMins} mins; CPT requires 31+ minutes to bill hydration.`
