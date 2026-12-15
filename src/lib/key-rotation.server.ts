@@ -1,10 +1,10 @@
-// Server-only: multi-key rotation for free-tier providers (Gemini, Jina).
+// Server-only: multi-key rotation for free-tier providers (K-EXAONE, Gemini, Jina).
 // Tries active keys in priority order (least-recently-used first inside a
 // priority). On 429 / quota errors the key is put on cooldown and the next
 // key is tried automatically.
 import { db } from "./config.server";
 
-export type Provider = "gemini" | "jina" | "umls" | "openfda" | "xai";
+export type Provider = "exaone" | "gemini" | "jina" | "umls" | "openfda" | "xai";
 
 export class KeyExhaustedError extends Error {
   constructor(
@@ -18,6 +18,7 @@ export class KeyExhaustedError extends Error {
 type KeyRow = { id: string; api_key: string; label: string };
 
 const ENV_FALLBACK: Record<Provider, string[]> = {
+  exaone: ["EXAONE_API_KEY"],
   gemini: ["GEMINI_API_KEY"],
   jina: ["JINA_API_KEY"],
   umls: ["UMLS_API_KEY"],
@@ -25,6 +26,7 @@ const ENV_FALLBACK: Record<Provider, string[]> = {
   xai: ["XAI_API_KEY", "GROQ_API_KEY"],
 };
 const PROVIDER_LABEL: Record<Provider, string> = {
+  exaone: "K-EXAONE",
   gemini: "Gemini",
   jina: "Jina",
   umls: "UMLS (NLM)",
