@@ -15,7 +15,7 @@ import { getRules } from "./rcm/rules-store.server";
 import { getTurso } from "./turso.server";
 import { getGroundedIcdOptions } from "./rcm/guards/turso-grounding";
 import { runFinalClaimGate } from "./rcm/guards/claim-gate.validator";
-const MODEL = "gemini-2.5-flash";
+const MODEL = "k-exaone";
 
 type ComplianceValidation = {
   overall?: "VALIDATED" | "FIX_REQUIRED" | "NOT_BILLABLE";
@@ -74,8 +74,8 @@ async function finalChecksWithCoverage(
   const keep = new Set<unknown>(cov.remaining);
   checks.findings = checks.findings.filter((f) => f.area !== "coverage" || keep.has(f));
   for (const msg of cov.applied) {
-    fix.corrections.push({ kind: "coverage_repoint", code: msg.split(":")[0] ?? "", message: msg });
-    checks.findings.push({ severity: "info", area: "coverage", code: msg.split(":")[0] ?? "", message: `Auto-corrected: ${msg}`, suggestion: "Verify against the chart." });
+    fix.corrections.push({ kind: "coverage_repoint", code: msg.split(":") ?? "", message: msg });
+    checks.findings.push({ severity: "info", area: "coverage", code: msg.split(":") ?? "", message: `Auto-corrected: ${msg}`, suggestion: "Verify against the chart." });
   }
   if (checks.coverage) checks.coverage.supported = (checks.coverage.supported ?? 0) + cov.applied.length;
   checks.summary = { errors: checks.findings.filter((f) => f.severity === "error").length, warnings: checks.findings.filter((f) => f.severity === "warning").length };
@@ -154,7 +154,7 @@ async function runComplianceValidation(
       { role: "system", content: await promptFor("validation", COMPLIANCE_VALIDATION_PROMPT) },
       {
         role: "user",
-        content: `CASE PAYER: ${payer ?? "not specified — infer the payer from the record's insurance data and state which ruleset you applied"}\nTODAY'S DATE: ${new Date().toISOString().slice(0, 10)}\n\n${verificationBlock ? verificationBlock + "\n\n" : ""}CODING REPORT TO VALIDATE:\n${JSON.stringify(report, null, 2).slice(0, 80_000)}\n\nORIGINAL RECORD TEXT (ground truth):\n${recordText.slice(0, 60_000)}`,
+        content: `CASE PAYER: ${payer ?? "not specified — infer the payer from the record's insurance data and state which ruleset you applied"}\nTODAY'S DATE: ${new Date().toISOString().slice(0, 10)}\n\n${verificationBlock ? verificationBlock + "\n\n" : ""}CODING REPORT TO VALIDATE:\n${JSON.stringify(report, null, 2).slice(0, 200_000)}\n\nORIGINAL RECORD TEXT (ground truth):\n${recordText.slice(0, 700_000)}`,
       },
     ],
   });
@@ -176,7 +176,7 @@ async function runComplianceValidation(
             { role: "system", content: await promptFor("orchestrator", CODING_ORCHESTRATOR_PROMPT) },
             {
               role: "user",
-              content: `You previously produced the coding report below. A compliance validation pass found issues. Apply EXACTLY these required changes (plus any directly implied corrections), keep every other documented, supported code unchanged, and return the FULL corrected coding report JSON only.\n\nREQUIRED CHANGES:\n- ${(validation.required_changes ?? []).join("\n- ")}\n\nCURRENT REPORT:\n${JSON.stringify(report, null, 2).slice(0, 60_000)}\n\nORIGINAL RECORD TEXT (ground truth):\n${recordText.slice(0, 40_000)}`,
+              content: `You previously produced the coding report below. A compliance validation pass found issues. Apply EXACTLY these required changes (plus any directly implied corrections), keep every other documented, supported code unchanged, and return the FULL corrected coding report JSON only.\n\nREQUIRED CHANGES:\n- ${(validation.required_changes ?? []).join("\n- ")}\n\nCURRENT REPORT:\n${JSON.stringify(report, null, 2).slice(0, 200_000)}\n\nORIGINAL RECORD TEXT (ground truth):\n${recordText.slice(0, 700_000)}`,
             },
           ],
         });
@@ -207,10 +207,11 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     if (usable.length === 0) throw new Error("No transcribed documents available. Run OCR first.");
 
     const fullRawText = usable.map((d) => d.ocr_text ?? "").join("\n\n");
+    // Always send full OCR text up to 900,000 chars for K-EXAONE's 1M context window
     const combined = usable
-      .map((d, i) => `=== DOCUMENT ${i + 1}: ${d.filename} ===\n${(data.sendFullText ? d.ocr_text : d.filtered_text || d.ocr_text) ?? ""}`)
+      .map((d, i) => `=== DOCUMENT ${i + 1}: ${d.filename} ===\n${(data.sendFullText === false ? (d.filtered_text || d.ocr_text) : d.ocr_text) ?? ""}`)
       .join("\n\n")
-      .slice(0, 200_000);
+      .slice(0, 900_000);
 
     await context.supabase.from("cases").update({ status: "processing" }).eq("id", data.caseId);
 
@@ -293,7 +294,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
         { role: "system", content: await promptFor("orchestrator", CODING_ORCHESTRATOR_PROMPT) },
         {
           role: "user",
-          content: `CASE SPECIALTY: ${caseRow?.specialty ?? "unspecified"}\nCASE PAYER: ${caseRow?.payer ?? "not specified — infer the payer from the record's insurance data and state which ruleset you applied"}\nTODAY'S DATE: ${new Date().toISOString().slice(0, 10)}\nCODING SETTING RULE: ${/^(21|51|61)$/.test((ctxParts.pos ?? "").replace(/\D/g, "")) ? "facility/inpatient (uncertain diagnoses may be coded per Section II.H/III.C)" : "professional/outpatient (never code probable/suspected/rule-out diagnoses; code signs/symptoms instead - Section IV.H)"}${memoryPromptHint(ctxMemory.rows)}\n\nEXTRACTED CLINICAL DATA (JSON, de-identified):\n${JSON.stringify(extractedDeid, null, 2)}\n\nORIGINAL RECORD TEXT (de-identified, for evidence quotes):\n${aiText.slice(0, 60_000)}`,
+          content: `CASE SPECIALTY: ${caseRow?.specialty ?? "unspecified"}\nCASE PAYER: ${caseRow?.payer ?? "not specified — infer the payer from the record's insurance data and state which ruleset you applied"}\nTODAY'S DATE: ${new Date().toISOString().slice(0, 10)}\nCODING SETTING RULE: ${/^(21|51|61)$/.test((ctxParts.pos ?? "").replace(/\D/g, "")) ? "facility/inpatient (uncertain diagnoses may be coded per Section II.H/III.C)" : "professional/outpatient (never code probable/suspected/rule-out diagnoses; code signs/symptoms instead - Section IV.H)"}${memoryPromptHint(ctxMemory.rows)}\n\nEXTRACTED CLINICAL DATA (JSON, de-identified):\n${JSON.stringify(extractedDeid, null, 2)}\n\nORIGINAL RECORD TEXT (de-identified, for evidence quotes):\n${aiText.slice(0, 700_000)}`,
         },
       ],
     });
@@ -425,13 +426,13 @@ export const recodeFromChat = createServerFn({ method: "POST" })
     const docs = (docsRes.data ?? []).filter((d) => d.ocr_status === "done" && d.ocr_text);
     if (docs.length === 0) throw new Error("No transcribed documents available.");
     const fullRawText = docs.map((d) => d.ocr_text ?? "").join("\n\n");
-    const combined = docs.map((d) => `=== ${d.filename} ===\n${d.filtered_text || d.ocr_text}`).join("\n\n").slice(0, 180_000);
+    const combined = docs.map((d) => `=== ${d.filename} ===\n${d.ocr_text || d.filtered_text}`).join("\n\n").slice(0, 700_000);
     const extracted = stampDocumentedMdm(extRes.data?.[0]?.data ?? null, fullRawText);
     const currentReport = repRes.data?.[0]?.report ?? null;
     const chatTranscript = (chatRes.data ?? [])
       .map((m) => `[${m.role.toUpperCase()}]: ${m.content}`)
       .join("\n\n")
-      .slice(0, 40_000);
+      .slice(0, 100_000);
 
     type CodingReport = { overall_confidence?: string; documentation_gaps?: unknown; validation?: unknown };
     const privacy = await applyPrivacy(context.supabase, context.userId, data.caseId, combined);
@@ -452,13 +453,13 @@ CHAT TRANSCRIPT (coder ↔ assistant):
 ${chatTranscript ? privacy.scrub(chatTranscript) : "(no chat yet)"}
 
 CURRENT CODING REPORT (to revise):
-${currentReport ? privacy.scrub(JSON.stringify(currentReport, null, 2).slice(0, 60_000)) : "(none)"}
+${currentReport ? privacy.scrub(JSON.stringify(currentReport, null, 2).slice(0, 150_000)) : "(none)"}
 
 EXTRACTED CLINICAL DATA:
-${extracted ? privacy.scrub(JSON.stringify(extracted, null, 2).slice(0, 40_000)) : "(none)"}
+${extracted ? privacy.scrub(JSON.stringify(extracted, null, 2).slice(0, 150_000)) : "(none)"}
 
 ORIGINAL RECORD TEXT (for evidence quotes):
-${aiText.slice(0, 80_000)}`,
+${aiText.slice(0, 600_000)}`,
         },
       ],
     });
