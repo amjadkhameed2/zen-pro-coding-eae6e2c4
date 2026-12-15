@@ -1,7 +1,9 @@
 import { createFileRoute, Link, useNavigate, type ErrorComponentProps } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { deleteCase, getCase } from "@/lib/cases.functions";
+import { deleteCase, getCase, updateCasePayer } from "@/lib/cases.functions";
+import { runCodingPipeline } from "@/lib/coding.functions";
+import { COMMERCIAL_PAYER_OPTIONS, MEDICARE_PAYER_OPTIONS } from "@/lib/payerOptions";
 import { AppHeader } from "@/components/AppHeader";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { DocumentsPanel } from "@/components/case/DocumentsPanel";
@@ -13,6 +15,16 @@ import { EraReviewPanel } from "@/components/case/EraReviewPanel";
 import type { Demographics, Insurance, EncounterMeta, Conflict } from "@/lib/reportValidation";
 import { Badge } from "@/components/ui/badge";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
   ArrowLeft,
   FileText,
   FileCheck2,
@@ -21,6 +33,7 @@ import {
   MessageSquare,
   Loader2,
   Trash2,
+  RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
@@ -74,7 +87,12 @@ function CaseWorkspace() {
   const queryClient = useQueryClient();
   const getFn = useServerFn(getCase);
   const deleteFn = useServerFn(deleteCase);
+  const updatePayerFn = useServerFn(updateCasePayer);
+  const recodeFn = useServerFn(runCodingPipeline);
+
   const [showExtracted, setShowExtracted] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
   useEffect(() => {
     const read = () => setShowExtracted(localStorage.getItem("zc:show-extracted") === "1");
     read();
@@ -86,6 +104,7 @@ function CaseWorkspace() {
       window.removeEventListener("storage", handler);
     };
   }, []);
+
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["case", caseId],
     queryFn: () => getFn({ data: { caseId } }),
@@ -101,13 +120,30 @@ function CaseWorkspace() {
     mutationFn: () => deleteFn({ data: { caseId } }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["cases"] });
-      toast.success("Case deleted");
+      toast.success("Case and all associated reports deleted");
       await navigate({ to: "/cases" });
     },
     onError: (deleteError: Error) => toast.error(deleteError.message),
   });
 
+  // Part 6.3: Changing payer automatically re-runs the coding pipeline with the new ruleset
+  const payerChangeMutation = useMutation({
+    mutationFn: async (newPayer: string) => {
+      await updatePayerFn({ data: { caseId, payer: newPayer } });
+      const hasTranscribedDocs = (data?.documents ?? []).some((d) => d.ocr_status === "done");
+      if (hasTranscribedDocs) {
+        await recodeFn({ data: { caseId, sendFullText: true } });
+      }
+    },
+    onSuccess: async () => {
+      toast.success("Payer updated and coding report regenerated under the new ruleset.");
+      await refetch();
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
   const isProcessing = data?.caseRow.status === "processing"
+    || payerChangeMutation.isPending
     || (data?.documents ?? []).some((d) => d.ocr_status === "processing");
 
   return (
@@ -121,11 +157,7 @@ function CaseWorkspace() {
             size="sm"
             className="ml-auto"
             disabled={deleteMutation.isPending}
-            onClick={() => {
-              if (confirm("Permanently delete this case and all its associated records?")) {
-                deleteMutation.mutate();
-              }
-            }}
+            onClick={() => setConfirmDeleteOpen(true)}
           >
             {deleteMutation.isPending ? (
               <Loader2 className="mr-1 h-4 w-4 animate-spin" />
@@ -135,6 +167,27 @@ function CaseWorkspace() {
             Delete case
           </Button>
         </div>
+
+        <AlertDialog open={confirmDeleteOpen} onOpenChange={setConfirmDeleteOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete “{data?.caseRow.title ?? "this case"}”?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This permanently removes the case, uploaded documents, extracted clinical data, coding reports, and chat history. This action is logged and cannot be undone.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                onClick={() => deleteMutation.mutate()}
+              >
+                Delete permanently
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
         {isLoading || !data ? (
           error ? (
             <NotAllowed403 message={error instanceof Error ? error.message : "Access denied."} />
@@ -144,7 +197,12 @@ function CaseWorkspace() {
         ) : (
           <>
             <div className="no-print">
-              <CaseHeader caseRow={data.caseRow} extracted={data.extracted} />
+              <CaseHeader
+                caseRow={data.caseRow}
+                extracted={data.extracted}
+                isRecoding={payerChangeMutation.isPending}
+                onChangePayer={(newPayer) => payerChangeMutation.mutate(newPayer)}
+              />
             </div>
 
             {isProcessing && <ProcessingBanner />}
@@ -170,7 +228,10 @@ function CaseWorkspace() {
                     specialty: data.caseRow.specialty,
                     document_number: data.caseRow.document_number,
                     demographics: (data.extracted?.data as { demographics?: Demographics } | undefined)?.demographics ?? null,
-                    insurance: (data.extracted?.data as { insurance?: Insurance } | undefined)?.insurance ?? null,
+                    insurance: {
+                      ...((data.extracted?.data as { insurance?: Insurance } | undefined)?.insurance ?? {}),
+                      payer: data.caseRow.payer ?? (data.extracted?.data as { insurance?: Insurance } | undefined)?.insurance?.payer ?? null,
+                    },
                     encounter: (data.extracted?.data as { encounter?: EncounterMeta } | undefined)?.encounter ?? null,
                     conflicts: (data.extracted?.data as { data_conflicts?: Conflict[] } | undefined)?.data_conflicts ?? null,
                   }}
@@ -256,6 +317,8 @@ function ProcessingBanner() {
 function CaseHeader({
   caseRow,
   extracted,
+  isRecoding,
+  onChangePayer,
 }: {
   caseRow: {
     title: string;
@@ -267,11 +330,14 @@ function CaseHeader({
     status: string;
   };
   extracted: { data: unknown } | null;
+  isRecoding: boolean;
+  onChangePayer: (newPayer: string) => void;
 }) {
   const demo = (extracted?.data as { demographics?: Demographics } | undefined)?.demographics;
   const patientName = demo?.patient_name || demo?.patient_ref || caseRow.patient_ref || caseRow.title || "Unknown patient";
   const dob = demo?.date_of_birth || demo?.dob || null;
   const caseNumber = caseRow.document_number || "—";
+  const allPayers = [...MEDICARE_PAYER_OPTIONS, ...COMMERCIAL_PAYER_OPTIONS];
 
   return (
     <div className="mb-6 rounded-xl border bg-card p-6 shadow-sm">
@@ -279,7 +345,7 @@ function CaseHeader({
         <div className="min-w-0">
           <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Patient</p>
           <h1 className="mt-1 text-3xl font-semibold tracking-tight">{patientName}</h1>
-          <div className="mt-3 flex flex-wrap gap-x-8 gap-y-2 text-sm">
+          <div className="mt-3 flex flex-wrap items-end gap-x-8 gap-y-2 text-sm">
             <div>
               <p className="text-xs uppercase tracking-wide text-muted-foreground">Date of Birth</p>
               <p className="font-medium">{dob || "—"}{demo?.age ? ` (${demo.age}${demo.sex ? " " + demo.sex : ""})` : ""}</p>
@@ -300,12 +366,38 @@ function CaseHeader({
                 <p className="font-medium">{caseRow.specialty}</p>
               </div>
             )}
-            {caseRow.payer && (
-              <div>
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Payer</p>
-                <p className="font-medium">{caseRow.payer}</p>
-              </div>
-            )}
+            <div>
+              <p className="text-xs uppercase tracking-wide text-muted-foreground flex items-center gap-1">
+                Payer Ruleset
+                {isRecoding && <RefreshCw className="h-3 w-3 animate-spin text-primary" />}
+              </p>
+              <select
+                aria-label="Payer Ruleset"
+                disabled={isRecoding}
+                value={caseRow.payer ?? ""}
+                onChange={(e) => {
+                  if (e.target.value && e.target.value !== caseRow.payer) {
+                    onChangePayer(e.target.value);
+                  }
+                }}
+                className="mt-0.5 rounded-md border border-input bg-background px-2.5 py-1 text-sm font-medium"
+              >
+                {!caseRow.payer && <option value="">Select payer…</option>}
+                {caseRow.payer && !allPayers.includes(caseRow.payer as never) && (
+                  <option value={caseRow.payer}>{caseRow.payer}</option>
+                )}
+                <optgroup label="Medicare (LCD / NCD Active)">
+                  {MEDICARE_PAYER_OPTIONS.map((p) => (
+                    <option key={p} value={p}>{p}</option>
+                  ))}
+                </optgroup>
+                <optgroup label="Commercial (Standard Guidelines)">
+                  {COMMERCIAL_PAYER_OPTIONS.map((p) => (
+                    <option key={p} value={p}>{p}</option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
           </div>
         </div>
         <Badge variant="outline" className="uppercase">{caseRow.status}</Badge>
