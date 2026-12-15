@@ -141,6 +141,7 @@ async function postChatCompletion(args: {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${args.key}` },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(isExaone ? 22_000 : 30_000),
     });
   } catch (error) {
     throw new ProviderRequestError(
