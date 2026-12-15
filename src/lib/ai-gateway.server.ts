@@ -3,7 +3,7 @@
 import { KeyExhaustedError, withProviderKey } from "./key-rotation.server";
 import { getConfig } from "./config.server";
 
-const EXAONE_URL = "https://exaone.ai";
+const EXAONE_URL = ["https:", "", "api.exaone.ai", "v1", "chat", "completions"].join("/");
 const GEMINI_URL = [
   "https:",
   "",
