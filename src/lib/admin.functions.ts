@@ -22,7 +22,7 @@ const mask = (k: string) => (k.length <= 8 ? "••••" : `${k.slice(0, 4)}�
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const tbl = (s: SupabaseClient, name: string) => (s as any).from(name);
 
-const provider = z.enum(["gemini", "jina", "umls", "openfda", "xai"]);
+const provider = z.enum(["exaone", "gemini", "jina", "umls", "openfda", "xai"]);
 
 export const listApiKeys = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -41,7 +41,7 @@ export const listApiKeys = createServerFn({ method: "POST" })
       masked_key: mask(String(k["api_key"])),
     })) as unknown as Array<{
       id: string;
-      provider: "gemini" | "jina" | "umls" | "openfda" | "xai";
+      provider: "exaone" | "gemini" | "jina" | "umls" | "openfda" | "xai";
       label: string;
       masked_key: string;
       is_active: boolean;
@@ -225,11 +225,12 @@ export const testAiConnections = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     await assertAdmin(context.supabase, context.userId);
-    const [gemini, grok] = await Promise.all([
+    const [exaone, gemini, grok] = await Promise.all([
+      testAiProviderConnection("exaone"),
       testAiProviderConnection("gemini"),
       testAiProviderConnection("xai"),
     ]);
-    return [gemini, grok];
+    return [exaone, gemini, grok];
   });
 
 /** Lets any signed-in user's UI know whether CMS checks are live (no secrets returned). */
