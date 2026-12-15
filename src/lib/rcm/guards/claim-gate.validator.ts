@@ -4,7 +4,7 @@ import { getCptMetadataFromTurso, resolveSpecificIcdFromTurso } from "./turso-gr
 import { applyUniversalCmsRules } from "./universal-cms-rules.guard";
 import { runDeterministicRuleEngine } from "../rule-engine";
 import { buildCanonicalBillableClaim } from "../billable-claim";
-import { reviewClaim, sanitizeValidation } from "../claim-review";
+import { autoCorrectEm, reviewClaim, sanitizeValidation } from "../claim-review";
 
 function normalizeText(str: string): string {
   return str.toLowerCase().replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
@@ -218,6 +218,20 @@ async function runFinalClaimGateWithTurso(
     corrections,
     blockingIssues,
   });
+const emCategoryFix = autoCorrectEm(report, report.extracted_data ?? null, /medicare/i.test(meta?.payer ?? ""), sourceNote);
+if (emCategoryFix.change) {
+  report.procedures = emCategoryFix.report.procedures;
+  corrections.push({
+    line: 1,
+    code: emCategoryFix.change.to,
+    before: emCategoryFix.change.from,
+    after: emCategoryFix.change.to,
+    rule_ref: "AMA CPT E/M Patient Status & Setting Rule",
+    reason: emCategoryFix.change.reason,
+    applied_by: "RuleEngine",
+    timestamp: new Date().toISOString(),
+  });
+}
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const emLine = procedures.find((p: any) => /^992(0[2-5]|1[1-5]|2[1-3]|8[1-5])$/.test(p.cpt));
