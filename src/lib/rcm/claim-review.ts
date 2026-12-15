@@ -416,15 +416,18 @@ export function autoCorrectEm(report: Rec, extracted: unknown, medicare?: boolea
   const mi = isRec(extracted) && isRec(extracted["mdm_inputs"]) ? (extracted["mdm_inputs"] as Rec) : {};
   const stated = statedMdmLevel(recordText) ?? (typeof mi["documented_level"] === "string" ? (mi["documented_level"] as string) : null);
   const shouldAlignUp = r.audit.status === "undercoded" && !!stated;
+  const isCategoryMismatch = r.audit.status === "category_mismatch";
 
-  if (r.audit.status !== "upcoded" && !shouldAlignUp) return { report, change: null };
+  if (r.audit.status !== "upcoded" && !shouldAlignUp && !isCategoryMismatch) return { report, change: null };
   const to = r.em.recommended.code;
   if (to === r.reportedCode) return { report, change: null };
 
   const procs = (Array.isArray(report["procedures"]) ? report["procedures"] : []) as unknown[];
-  const reasonText = shouldAlignUp
-    ? `Aligned from ${r.reportedCode} to ${to} to match explicit provider-documented ${stated} complexity MDM.`
-    : `Auto-corrected from ${r.reportedCode} to ${to}: ${r.audit.message}`;
+  const reasonText = isCategoryMismatch
+    ? `Aligned E/M category from ${r.reportedCode} to ${to} (${r.em.category} documented in record).`
+    : shouldAlignUp
+      ? `Aligned from ${r.reportedCode} to ${to} to match explicit provider-documented ${stated} complexity MDM.`
+      : `Auto-corrected from ${r.reportedCode} to ${to}: ${r.audit.message}`;
 
   const next = procs.map((p, i) => {
     if (i !== r.lineIndex || !isRec(p)) return p;
@@ -433,6 +436,7 @@ export function autoCorrectEm(report: Rec, extracted: unknown, medicare?: boolea
   });
   return { report: { ...report, procedures: next }, change: { from: r.reportedCode, to, reason: reasonText } };
 }
+
 
 // ------------------------------------------------------------------ clean the AI validation block
 const CPT_IN_TEXT = /\b(\d{4}[0-9FTU]|[A-V]\d{4})\b/g;
