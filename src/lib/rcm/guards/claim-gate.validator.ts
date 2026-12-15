@@ -1,9 +1,10 @@
 // src/lib/rcm/guards/claim-gate.validator.ts
 import { verifyLcdNcdMedicalNecessity } from "./lcd-ncd-coverage.guard";
-import { getCptMetadataFromTurso } from "./turso-grounding";
+import { getCptMetadataFromTurso, resolveSpecificIcdFromTurso } from "./turso-grounding";
 import { applyUniversalCmsRules } from "./universal-cms-rules.guard";
 import { runDeterministicRuleEngine } from "../rule-engine";
 import { buildCanonicalBillableClaim } from "../billable-claim";
+import { reviewClaim } from "../claim-review";
 
 function normalizeText(str: string): string {
   return str.toLowerCase().replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
@@ -90,7 +91,7 @@ async function runFinalClaimGateWithTurso(
   const corrections = report.rcm_summary?.corrections || [];
   const blockingIssues: string[] = [];
 
-  // 1. Validate ICD-10 Existence, Official CMS Description Specificity & Verbatim Evidence (Law 4)
+  // 1. Validate ICD-10 Existence, Specificity (via Turso `icd10_codes`) & Verbatim Evidence (Law 4)
   let unverifiedCount = 0;
   for (const dx of diagnoses) {
     try {
@@ -102,8 +103,32 @@ async function runFinalClaimGateWithTurso(
         blockingIssues.push(`Invalid ICD-10 code ${dx.icd10_cm}: Does not exist in CMS FY2027 ICD-10-CM table.`);
       } else {
         const isBillable = Number(dbCheck.rows[0].is_billable);
-        const officialDesc = String(dbCheck.rows[0].long_description || "");
-        const officialLower = officialDesc.toLowerCase();
+        let officialDesc = String(dbCheck.rows[0].long_description || "");
+        let officialLower = officialDesc.toLowerCase();
+
+        // General Turso ICD-10 Specificity Upgrade (replaces "unspecified" codes when clinical note provides exact specificity)
+        const specificMatch = await resolveSpecificIcdFromTurso(
+          turso,
+          String(dx.icd10_cm),
+          officialDesc,
+          `${String(dx.evidence_quote || "")} ${String(dx.reasoning || "")}`,
+        );
+        if (specificMatch) {
+          const oldCode = dx.icd10_cm;
+          dx.icd10_cm = specificMatch.code;
+          officialDesc = specificMatch.description;
+          officialLower = officialDesc.toLowerCase();
+          corrections.push({
+            line: 1,
+            code: dx.icd10_cm,
+            before: oldCode,
+            after: dx.icd10_cm,
+            rule_ref: "ICD-10-CM Official Specificity Rule (Turso DB)",
+            reason: `Upgraded unspecified ${oldCode} to specific ${dx.icd10_cm} ("${officialDesc}") from Turso icd10_codes.`,
+            applied_by: "RuleEngine",
+            timestamp: new Date().toISOString(),
+          });
+        }
 
         dx.icd10_description = officialDesc;
 
@@ -135,7 +160,7 @@ async function runFinalClaimGateWithTurso(
               const hasDeniedComp = criticalComplications.some(
                 (c) => sDesc.includes(c) && !sDesc.includes(`without ${c}`) && !sDesc.includes(`or ${c}`) && !normSource.includes(c),
               );
-              const basePhrase = (officialLower.split(/\bwith\b/)[0] ?? "").trim();
+              const basePhrase = officialLower.split(/\bwith\b/)[0].trim();
               return !hasDeniedComp && basePhrase.length > 4 && sDesc.includes(basePhrase);
             });
 
@@ -166,7 +191,7 @@ async function runFinalClaimGateWithTurso(
       // Safe fallback
     }
 
-    // Law 4: Verbatim evidence check (rejects ellipses & missing substrings)
+    // Law 4: Verbatim evidence check
     const rawQuote = String(dx.evidence_quote || "").trim();
     const normQuote = normalizeText(rawQuote);
     if (!normQuote || /(\.{3}|…)/.test(rawQuote) || !normSource.includes(normQuote)) {
@@ -178,7 +203,7 @@ async function runFinalClaimGateWithTurso(
     }
   }
 
-  // 2. Fetch Turso CPT Metadata & Run Deterministic Keyword/Auto-Rule Engine (Parts 2 & 3)
+  // 2. Fetch Turso CPT Metadata & Run Deterministic Keyword/Auto-Rule Engine + Turso Universal CMS Rules
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const cptList = procedures.map((p: any) => p.cpt).filter(Boolean);
   const cptMetaMap = await getCptMetadataFromTurso(turso, cptList);
@@ -186,10 +211,13 @@ async function runFinalClaimGateWithTurso(
   runDeterministicRuleEngine({
     sourceNote,
     procedures,
+    diagnoses,
     cptMetaMap,
     corrections,
     blockingIssues,
   });
+
+  await applyUniversalCmsRules(turso, sourceNote, procedures, corrections, blockingIssues, meta?.dosList?.[0]);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const emLine = procedures.find((p: any) => /^992(0[2-5]|1[1-5]|2[1-3]|8[1-5])$/.test(p.cpt));
@@ -260,8 +288,7 @@ async function runFinalClaimGateWithTurso(
       p.line_number = idx + 1;
     });
 
-    const firstAutoModifier = autoModifiers[0];
-    const modLabel = firstAutoModifier ? `-${firstAutoModifier.code}` : "";
+    const modLabel = autoModifiers.length ? `-${autoModifiers[0].code}` : "";
     corrections.push({
       line: 1,
       code: `${selectedEm}${modLabel}`,
@@ -272,6 +299,21 @@ async function runFinalClaimGateWithTurso(
       applied_by: "RuleEngine",
       timestamp: new Date().toISOString(),
     });
+  }
+
+  // Align primary_diagnosis_index with primary service line's first pointer & strip Z23 from E/M pointers
+  const z23OneBased =
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    diagnoses.findIndex((d: any) => String(d.icd10_cm).toUpperCase() === "Z23") + 1;
+  if (emLine && Array.isArray(emLine.dx_pointers) && z23OneBased > 0 && emLine.dx_pointers.length > 1) {
+    emLine.dx_pointers = emLine.dx_pointers.filter((p: number) => p !== z23OneBased);
+  }
+  const primaryServiceLine = emLine || procedures[0];
+  if (primaryServiceLine && Array.isArray(primaryServiceLine.dx_pointers) && primaryServiceLine.dx_pointers.length > 0) {
+    const firstPtrZero = Number(primaryServiceLine.dx_pointers[0]) - 1;
+    if (firstPtrZero >= 0 && firstPtrZero < diagnoses.length) {
+      report.primary_diagnosis_index = firstPtrZero;
+    }
   }
 
   for (const proc of procedures) {
@@ -330,10 +372,9 @@ async function runFinalClaimGateWithTurso(
     }
   }
 
-  await applyUniversalCmsRules(turso, sourceNote, procedures, corrections, blockingIssues, meta?.dosList?.[0]);
   await verifyLcdNcdMedicalNecessity(turso, diagnoses, procedures, report, blockingIssues, null, meta?.payer);
 
-  // 3. Populate RVUs from Turso `cpt_codes`
+  // 3. Populate RVUs from Turso `cpt_codes` (including any updated/added CPTs)
   if (report.rcm_summary?.rvu) {
     const updatedMetaMap = await getCptMetadataFromTurso(
       turso,
@@ -366,8 +407,20 @@ async function runFinalClaimGateWithTurso(
     report.dos_covered = meta.dosList;
   }
 
+  // Re-run deterministic review AFTER all Turso DB & rule-engine auto-additions (e.g., 90471) so stale warnings clear
+  const postDbReview = reviewClaim({
+    report,
+    recordText: sourceNote,
+    payer: meta?.payer ?? null,
+  });
   if (report.rcm_summary) {
     report.rcm_summary.corrections = corrections;
+    report.rcm_summary.review = {
+      verdict: postDbReview.verdict,
+      reasons: postDbReview.reasons,
+      findings: postDbReview.findings,
+    };
+    report.rcm_summary.physician_queries = postDbReview.queries;
   }
 
   // 5. Build Canonical BillableClaim & Enforce Invariants P1-P9 + Single ValidationResult (Laws 1, 2, 5, 6)
