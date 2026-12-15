@@ -1,4 +1,6 @@
 // src/lib/rcm/guards/turso-grounding.ts
+// Database-First Retrieval Engine: Searches Turso `icd10_codes`, `cpt_codes`, `hcpcs_codes`,
+// `ncci_ptp_edits`, and `ncci_mue_limits` from extracted clinical descriptions BEFORE AI selects any code.
 
 export interface GroundedIcdCandidate {
   code: string;
@@ -12,6 +14,311 @@ export interface GroundedCptMeta {
   glob_days: string;
   mult_proc: string;
   bilat_surg: string;
+}
+
+export interface DatabaseCodingPackage {
+  icd_candidates: GroundedIcdCandidate[];
+  cpt_candidates: GroundedCptMeta[];
+  mue_limits: Array<{ hcpcs: string; mue_value: number; mai: string }>;
+  ncci_edits: Array<{ column_1: string; column_2: string; modifier_ind: string }>;
+  formatted_prompt_block: string;
+}
+
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "without", "initial", "encounter", "patient", "visit",
+  "performed", "required", "administered", "left", "right", "acute", "chronic", "other",
+  "unspecified", "due", "from", "into", "after", "history", "status", "post", "plan",
+]);
+
+function extractClinicalTokens(phrase: string): string[] {
+  return phrase
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+}
+
+// Maps common clinical words to official CMS CPT/ICD-10 terminology in Turso
+function expandClinicalSynonyms(phrase: string): string[][] {
+  const low = phrase.toLowerCase();
+  const queries: string[][] = [];
+
+  // Wound / laceration repairs -> CMS uses "simple repair" / "intermediate" / "complex" + "face" / "extremities"
+  if (/\b(laceration|wound|closure|repair|suture)\b/.test(low)) {
+    const comp = /\bcomplex\b/.test(low)
+      ? "complex repair"
+      : /\bintermediate\b/.test(low) && !/\bsimple\b/.test(low)
+        ? "intermediate"
+        : "simple repair";
+    const isFace = /\b(face|facial|forehead|eyebrow|eyelid|cheek|chin|nose|lip|ear)\b/.test(low);
+    queries.push([comp, isFace ? "face" : "extremities"]);
+  }
+
+  // Vaccines & immunization administration
+  if (/\b(tdap|tetanus)\b/.test(low)) {
+    queries.push(["tetanus", "diphtheria", "acellular pertussis"]);
+    queries.push(["immunization administration", "1 vaccine"]);
+  } else if (/\b(vaccine|immunization|flu|influenza|pneumococcal|shingrix|hepatitis)\b/.test(low)) {
+    queries.push(["immunization administration", "1 vaccine"]);
+  }
+
+  // Joint aspiration / injection
+  if (/\b(arthrocentesis|joint\s+injection|aspiration)\b/.test(low)) {
+    const hasUs = /\b(ultrasound|us\s+guid)\b/.test(low);
+    const isSmall = /\b(toe|hallux|mtp|finger|pip|dip|mcp)\b/.test(low);
+    const isInter = /\b(wrist|elbow|ankle|tmj)\b/.test(low);
+    queries.push([
+      "arthrocentesis",
+      isSmall ? "small joint" : isInter ? "intermediate joint" : "major joint",
+      hasUs ? "ultrasound" : "without ultrasound",
+    ]);
+  }
+
+  // Lesion excision
+  if (/\b(excision|lesion)\b/.test(low) && /\b(skin|forearm|arm|trunk|face|scalp|neck|leg|foot|hand)\b/.test(low)) {
+    queries.push(["excision", "benign lesion"]);
+    queries.push(["excision", "malignant lesion"]);
+  }
+
+  // E/M visits
+  if (/\b(evaluation|management|office|urgent\s+care|new\s+patient|established\s+patient|inpatient|hospital|emergency)\b/.test(low)) {
+    if (/\b(inpatient|hospital|admit)\b/.test(low)) {
+      queries.push(["initial hospital inpatient"]);
+    } else if (/\bnew\s+patient\b/.test(low)) {
+      queries.push(["office or other outpatient visit", "new patient"]);
+    } else {
+      queries.push(["office or other outpatient visit", "established patient"]);
+    }
+  }
+
+  const rawTokens = extractClinicalTokens(phrase).slice(0, 3);
+  if (rawTokens.length > 0) queries.push(rawTokens);
+
+  return queries;
+}
+
+/**
+ * STEP 2 DATABASE-FIRST RETRIEVAL:
+ * Takes extracted clinical conditions & treatments and queries Turso directly
+ * for matching ICD-10s, CPT/HCPCS codes, RVUs, MUE limits, and NCCI PTP bundling edits.
+ */
+export async function retrieveCodingPackageFromTurso(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  turso: any,
+  sourceNote: string,
+  extracted: unknown,
+): Promise<DatabaseCodingPackage> {
+  const empty: DatabaseCodingPackage = {
+    icd_candidates: [],
+    cpt_candidates: [],
+    mue_limits: [],
+    ncci_edits: [],
+    formatted_prompt_block: "",
+  };
+  if (!turso?.execute || !extracted || typeof extracted !== "object") return empty;
+
+  const ex = extracted as Record<string, unknown>;
+  const noteLower = sourceNote.toLowerCase();
+
+  // Collect clinical condition phrases from extracted diagnoses/problems
+  const conditionPhrases: string[] = [];
+  const rawDx = Array.isArray(ex["diagnoses"]) ? ex["diagnoses"] : [];
+  for (const d of rawDx) {
+    if (typeof d === "string") conditionPhrases.push(d);
+    else if (d && typeof d === "object") {
+      const rec = d as Record<string, unknown>;
+      const txt = String(rec["description"] || rec["condition"] || rec["name"] || rec["icd10_description"] || "").trim();
+      if (txt) conditionPhrases.push(txt);
+    }
+  }
+  const mdm = ex["mdm_inputs"] as Record<string, unknown> | undefined;
+  if (mdm && Array.isArray(mdm["problems"])) {
+    for (const p of mdm["problems"]) {
+      if (p && typeof p === "object" && (p as Record<string, unknown>)["label"]) {
+        conditionPhrases.push(String((p as Record<string, unknown>)["label"]));
+      }
+    }
+  }
+
+  // Collect treatment / procedure phrases from extracted procedures/plan
+  const procedurePhrases: string[] = [];
+  const rawProcs = Array.isArray(ex["procedures"]) ? ex["procedures"] : [];
+  for (const p of rawProcs) {
+    if (typeof p === "string") procedurePhrases.push(p);
+    else if (p && typeof p === "object") {
+      const rec = p as Record<string, unknown>;
+      const txt = String(rec["description"] || rec["procedure"] || rec["name"] || "").trim();
+      if (txt) procedurePhrases.push(txt);
+    }
+  }
+  const plan = ex["plan"] as Record<string, unknown> | undefined;
+  if (plan && Array.isArray(plan["procedures_performed"])) {
+    for (const pp of plan["procedures_performed"]) {
+      if (typeof pp === "string") procedurePhrases.push(pp);
+      else if (pp && typeof pp === "object") {
+        const rec = pp as Record<string, unknown>;
+        const txt = String(rec["procedure"] || rec["description"] || rec["name"] || "").trim();
+        if (txt) procedurePhrases.push(txt);
+      }
+    }
+  }
+  // Always include encounter E/M context
+  procedurePhrases.push(
+    /\bnew\s+patient\b/.test(noteLower) ? "office or other outpatient visit new patient" : "office or other outpatient visit established patient",
+  );
+  if (/\b(inpatient|admitted)\b/.test(noteLower)) procedurePhrases.push("initial hospital inpatient");
+  if (/\b(tdap|vaccine|immunization)\b/.test(noteLower)) {
+    conditionPhrases.push("encounter for immunization");
+    procedurePhrases.push("tdap immunization administration");
+  }
+
+  // 1. Search Turso `icd10_codes` by clinical condition keywords
+  const icdMap = new Map<string, GroundedIcdCandidate>();
+  for (const phrase of conditionPhrases.slice(0, 10)) {
+    const tokens = extractClinicalTokens(phrase);
+    if (tokens.length === 0) continue;
+
+    // Map anatomical site + injury type for CMS ICD-10 descriptions
+    const searchTerms = [...tokens.slice(0, 2)];
+    if (/\bforehead\b/i.test(phrase)) searchTerms[0] = "other part of head";
+    if (/\blaceration\b/i.test(phrase) && !searchTerms.includes("laceration")) searchTerms.push("laceration");
+
+    const clauses = searchTerms.map(() => `LOWER(long_description) LIKE ?`).join(" AND ");
+    const args = searchTerms.map((t) => `%${t}%`);
+
+    try {
+      const res = await turso.execute({
+        sql: `SELECT code, long_description FROM icd10_codes
+              WHERE ${clauses}
+                AND is_billable = 1
+              ORDER BY code ASC LIMIT 12`,
+        args,
+      });
+      for (const row of res.rows ?? []) {
+        const code = String(row.code ?? "");
+        const desc = String(row.long_description ?? "");
+        const dLow = desc.toLowerCase();
+        if (!code || icdMap.has(code)) continue;
+        // Exclude subsequent/sequela unless documented, and exclude unspecified open wound when laceration is documented
+        if (dLow.includes("subsequent encounter") && !noteLower.includes("subsequent")) continue;
+        if (dLow.includes("sequela") && !noteLower.includes("sequela")) continue;
+        if (dLow.includes("unspecified open wound") && noteLower.includes("laceration")) continue;
+        if (dLow.includes("with foreign body") && !noteLower.includes("foreign body")) continue;
+        icdMap.set(code, { code, description: desc });
+      }
+    } catch { /* ignore query error */ }
+  }
+
+  // 2. Search Turso `cpt_codes` by treatment/procedure descriptors
+  const cptMap = new Map<string, GroundedCptMeta>();
+  for (const phrase of procedurePhrases.slice(0, 12)) {
+    const synonymGroups = expandClinicalSynonyms(phrase);
+    for (const kwGroup of synonymGroups) {
+      if (kwGroup.length === 0) continue;
+      const clauses = kwGroup.map(() => `LOWER(description) LIKE ?`).join(" AND ");
+      const args = kwGroup.map((k) => `%${k}%`);
+      try {
+        const res = await turso.execute({
+          sql: `SELECT hcpcs, description, work_rvu, glob_days, mult_proc, bilat_surg FROM cpt_codes
+                WHERE ${clauses}
+                  AND (mod IS NULL OR mod = '')
+                  AND (status_code IS NULL OR status_code NOT IN ('D', 'I'))
+                ORDER BY hcpcs ASC LIMIT 10`,
+          args,
+        });
+        for (const r of res.rows ?? []) {
+          const hcpcs = String(r.hcpcs ?? "");
+          if (!hcpcs || cptMap.has(hcpcs)) continue;
+          cptMap.set(hcpcs, {
+            hcpcs,
+            description: String(r.description || ""),
+            work_rvu: parseFloat(String(r.work_rvu || "0")) || 0,
+            glob_days: String(r.glob_days || ""),
+            mult_proc: String(r.mult_proc || ""),
+            bilat_surg: String(r.bilat_surg || ""),
+          });
+        }
+        if ((res.rows ?? []).length > 0) break;
+      } catch { /* ignore */ }
+    }
+  }
+
+  const icdList = [...icdMap.values()].slice(0, 25);
+  const cptList = [...cptMap.values()].slice(0, 25);
+  const candidateCodes = cptList.map((c) => c.hcpcs);
+
+  // 3. Fetch MUE daily unit limits from Turso `ncci_mue_limits` for candidate CPTs
+  const mueLimits: Array<{ hcpcs: string; mue_value: number; mai: string }> = [];
+  for (const code of candidateCodes) {
+    try {
+      const mRes = await turso.execute({
+        sql: `SELECT hcpcs, mue_value, mai FROM ncci_mue_limits WHERE hcpcs = ? LIMIT 1`,
+        args: [code],
+      });
+      if ((mRes.rows ?? []).length > 0) {
+        mueLimits.push({
+          hcpcs: String(mRes.rows[0].hcpcs),
+          mue_value: Number(mRes.rows[0].mue_value || 0),
+          mai: String(mRes.rows[0].mai || ""),
+        });
+      }
+    } catch { /* ignore */ }
+  }
+
+  // 4. Fetch NCCI PTP bundling pairs from Turso `ncci_ptp_edits` across candidate CPTs
+  const ncciEdits: Array<{ column_1: string; column_2: string; modifier_ind: string }> = [];
+  for (let i = 0; i < candidateCodes.length; i++) {
+    for (let j = i + 1; j < candidateCodes.length; j++) {
+      try {
+        const pRes = await turso.execute({
+          sql: `SELECT column_1, column_2, modifier_ind FROM ncci_ptp_edits
+                WHERE ((column_1 = ? AND column_2 = ?) OR (column_1 = ? AND column_2 = ?))
+                  AND (deletion_date IS NULL OR deletion_date = '')
+                LIMIT 1`,
+          args: [candidateCodes[i], candidateCodes[j], candidateCodes[j], candidateCodes[i]],
+        });
+        if ((pRes.rows ?? []).length > 0) {
+          ncciEdits.push({
+            column_1: String(pRes.rows[0].column_1),
+            column_2: String(pRes.rows[0].column_2),
+            modifier_ind: String(pRes.rows[0].modifier_ind),
+          });
+        }
+      } catch { /* ignore */ }
+    }
+  }
+
+  const lines: string[] = [
+    "=== TURSO CMS DATABASE CANDIDATES (DO NOT GUESS CODES — SELECT ONLY FROM THIS VERIFIED DATABASE DATA) ===",
+  ];
+  if (icdList.length > 0) {
+    lines.push("\n[VERIFIED BILLABLE ICD-10-CM CODES FROM DATABASE]:");
+    for (const d of icdList) lines.push(`- ${d.code}: ${d.description}`);
+  }
+  if (cptList.length > 0) {
+    lines.push("\n[VERIFIED CPT/HCPCS CODES FROM DATABASE (with Work RVU, Global Days, Mult-Proc Indicator)]:");
+    for (const c of cptList) {
+      lines.push(`- ${c.hcpcs}: ${c.description} [wRVU=${c.work_rvu}, Global=${c.glob_days || "N/A"}, MultProc=${c.mult_proc || "N/A"}]`);
+    }
+  }
+  if (mueLimits.length > 0) {
+    lines.push("\n[CMS MUE DAILY UNIT LIMITS FROM DATABASE]:");
+    for (const m of mueLimits) lines.push(`- ${m.hcpcs}: max ${m.mue_value} unit(s)/day (MAI=${m.mai})`);
+  }
+  if (ncciEdits.length > 0) {
+    lines.push("\n[NCCI PTP BUNDLING EDITS FROM DATABASE]:");
+    for (const e of ncciEdits) {
+      lines.push(`- Column 1 (${e.column_1}) bundles Column 2 (${e.column_2}) [Modifier Indicator=${e.modifier_ind} -> ${e.modifier_ind === "1" ? "Modifier 25/59/XE/XS/XP/XU required if distinct" : "Cannot be unbundled"}]`);
+    }
+  }
+
+  return {
+    icd_candidates: icdList,
+    cpt_candidates: cptList,
+    mue_limits: mueLimits,
+    ncci_edits: ncciEdits,
+    formatted_prompt_block: lines.join("\n"),
+  };
 }
 
 export async function getGroundedIcdOptions(
@@ -62,15 +369,10 @@ export async function getGroundedIcdOptions(
           return !note.includes(cond) || isNegated;
         });
 
-        if (missingOrNegated) {
-          continue;
-        }
+        if (missingOrNegated) continue;
       }
 
-      // Exclude "unspecified open wound" options when clinical note specifies "laceration"
-      if (descLower.includes("unspecified open wound") && note.includes("laceration")) {
-        continue;
-      }
+      if (descLower.includes("unspecified open wound") && note.includes("laceration")) continue;
 
       seen.add(code);
       results.push({ code, description: desc });
@@ -80,11 +382,6 @@ export async function getGroundedIcdOptions(
   return results;
 }
 
-/**
- * General Turso ICD-10 Specificity Resolver:
- * Queries `icd10_codes` by category prefix when the AI selects an "unspecified" code
- * despite explicit clinical qualifiers (e.g., laceration vs unspecified wound, laterality, encounter type).
- */
 export async function resolveSpecificIcdFromTurso(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   turso: any,
@@ -96,7 +393,6 @@ export async function resolveSpecificIcdFromTurso(
   const descLower = officialDesc.toLowerCase();
   const ctxLower = evidenceContext.toLowerCase();
 
-  // Only upgrade when the current code is an "unspecified" injury/condition code
   if (!descLower.includes("unspecified")) return null;
 
   const categoryPrefix = currentCode.trim().toUpperCase().slice(0, 3);
@@ -112,7 +408,6 @@ export async function resolveSpecificIcdFromTurso(
   const wantsLeft = /\bleft\b/.test(ctxLower) && !/\bright\b/.test(ctxLower);
   const wantsInitial = descLower.includes("initial encounter");
   const wantsSubsequent = descLower.includes("subsequent encounter");
-  // Anatomical qualifier mapping (e.g., forehead/cheek/chin -> "other part of head")
   const wantsOtherHead = categoryPrefix === "S01" && /\b(forehead|brow|temple|cheek|chin|jaw)\b/.test(ctxLower);
 
   let best: { code: string; description: string; score: number } | null = null;
@@ -123,7 +418,6 @@ export async function resolveSpecificIcdFromTurso(
     const cLow = candDesc.toLowerCase();
     if (!candCode || candCode === currentCode) continue;
 
-    // Preserve encounter episode (initial vs subsequent)
     if (wantsInitial && !cLow.includes("initial encounter")) continue;
     if (wantsSubsequent && !cLow.includes("subsequent encounter")) continue;
 
@@ -152,11 +446,6 @@ export async function resolveSpecificIcdFromTurso(
   return best ? { code: best.code, description: best.description } : null;
 }
 
-/**
- * General Turso CPT Descriptor & Numeric Range Matcher:
- * Queries `cpt_codes` by official CMS descriptor keywords + numeric size band (e.g., "2.6 cm to 7.5 cm")
- * so repair complexity, anatomical site, and length bands come directly from the Turso database.
- */
 export async function resolveCptByDescriptorAndSize(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   turso: any,
@@ -190,7 +479,6 @@ export async function resolveCptByDescriptorAndSize(
     if (excluded.some((ex) => dLow.includes(ex))) continue;
 
     if (args.sizeCm !== undefined && args.sizeCm !== null) {
-      // Parse CMS range descriptors like "2.5 cm or less", "2.6 cm to 5.0 cm", "over 30.0 cm"
       const lessMatch = /(\d+(?:\.\d+)?)\s*cm\s+or\s+less/i.exec(dLow);
       const rangeMatch = /(\d+(?:\.\d+)?)\s*cm\s+to\s+(\d+(?:\.\d+)?)\s*cm/i.exec(dLow);
       const overMatch = /over\s+(\d+(?:\.\d+)?)\s*cm/i.exec(dLow);
