@@ -3,6 +3,7 @@ import React, { useState, useEffect } from "react";
 import {
   COMMERCIAL_PAYER_OPTIONS,
   MEDICARE_PAYER_OPTIONS,
+  getPayerRuleset,
   type ClaimFormType,
   type PayerCategory,
 } from "@/lib/payerOptions";
@@ -14,7 +15,17 @@ export interface BillingContextSelection {
   claimForm: ClaimFormType;
   payerCategory: PayerCategory;
   payerName: string;
+  placeOfService: string;
 }
+
+const POS_OPTIONS = [
+  { code: "11", label: "11 — Office / Outpatient Clinic" },
+  { code: "21", label: "21 — Inpatient Hospital" },
+  { code: "22", label: "22 — On Campus Outpatient Hospital" },
+  { code: "23", label: "23 — Emergency Room (ED)" },
+  { code: "24", label: "24 — Ambulatory Surgical Center (ASC)" },
+  { code: "02", label: "02 — Telehealth (Other than Home)" },
+] as const;
 
 export function PreUploadBillingModal({
   open,
@@ -28,34 +39,40 @@ export function PreUploadBillingModal({
   const [step, setStep] = useState<1 | 2>(1);
   const [claimForm, setClaimForm] = useState<ClaimFormType | null>(null);
   const [payerCategory, setPayerCategory] = useState<PayerCategory>("Medicare");
-  const [medicarePlan, setMedicarePlan] = useState<string>(MEDICARE_PAYER_OPTIONS[1]);
+  const [medicarePlan, setMedicarePlan] = useState<string>(MEDICARE_PAYER_OPTIONS[0]);
   const [commercialPayer, setCommercialPayer] = useState<string>(COMMERCIAL_PAYER_OPTIONS[0]);
+  const [placeOfService, setPlaceOfService] = useState<string>("11");
 
   useEffect(() => {
     if (open) {
       setStep(1);
       setClaimForm(null);
       setPayerCategory("Medicare");
-      setMedicarePlan(MEDICARE_PAYER_OPTIONS[1]);
+      setMedicarePlan(MEDICARE_PAYER_OPTIONS[0]);
       setCommercialPayer(COMMERCIAL_PAYER_OPTIONS[0]);
+      setPlaceOfService("11");
     }
   }, [open]);
 
   if (!open) return null;
 
-  const handleSelectCms1500 = () => {
-    setClaimForm("CMS-1500");
+  const selectedPayer = payerCategory === "Medicare" ? medicarePlan : commercialPayer;
+  const canProceed = !!claimForm && !!selectedPayer.trim();
+  const ruleset = getPayerRuleset(selectedPayer);
+
+  const handleSelectForm = (form: ClaimFormType) => {
+    setClaimForm(form);
+    if (form === "UB-04") setPlaceOfService("21");
     setStep(2);
   };
 
   const handleContinue = () => {
-    if (!claimForm) return;
-    const selectedPayer =
-      payerCategory === "Medicare" ? medicarePlan : commercialPayer;
+    if (!canProceed || !claimForm) return;
     onConfirm({
       claimForm,
       payerCategory,
-      payerName: selectedPayer,
+      payerName: selectedPayer.trim(),
+      placeOfService,
     });
   };
 
@@ -66,15 +83,15 @@ export function PreUploadBillingModal({
         <div className="flex items-start justify-between gap-4">
           <div>
             <div className="text-xs font-semibold uppercase tracking-wider text-primary mb-1">
-              Step {step} of 2
+              Step {step} of 2 · Required Upload Gate
             </div>
             <h2 className="text-xl font-bold text-zinc-900 dark:text-zinc-100">
-              {step === 1 ? "Select Claim Form" : "Select Insurance & Payer Ruleset"}
+              {step === 1 ? "Select Claim Form" : "Select Insurance, Payer & POS"}
             </h2>
             <p className="text-sm text-zinc-500 mt-1">
               {step === 1
-                ? "Choose the billing claim form format to begin uploading records."
-                : "Select Medicare or Commercial so the coder applies the right coverage rules."}
+                ? "Choose the billing claim form format before uploading records."
+                : "Payer and form type lock in the exact coverage ruleset (Medicare LCD/NCD vs. Commercial)."}
             </p>
           </div>
           {step === 2 && (
@@ -94,7 +111,7 @@ export function PreUploadBillingModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <button
               type="button"
-              onClick={handleSelectCms1500}
+              onClick={() => handleSelectForm("CMS-1500")}
               className="group relative p-5 rounded-xl border-2 border-zinc-200 dark:border-zinc-700 hover:border-primary hover:bg-primary/5 text-left transition flex flex-col justify-between"
             >
               <div>
@@ -104,11 +121,11 @@ export function PreUploadBillingModal({
                     CMS-1500
                   </span>
                   <span className="px-2 py-0.5 text-[10px] font-semibold uppercase rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                    Active
+                    Professional
                   </span>
                 </div>
                 <p className="text-xs text-zinc-500 leading-relaxed">
-                  Professional / Physician & Outpatient Clinic Claims (CPT, HCPCS, POS, Modifiers).
+                  Professional / Physician &amp; Outpatient Clinic Claims (CPT, HCPCS, POS, Modifiers).
                 </p>
               </div>
               <div className="mt-4 text-xs font-semibold text-primary group-hover:translate-x-0.5 transition-transform">
@@ -116,32 +133,33 @@ export function PreUploadBillingModal({
               </div>
             </button>
 
-            <div
-              aria-disabled="true"
-              className="relative p-5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40 text-left opacity-65 cursor-not-allowed flex flex-col justify-between select-none"
+            <button
+              type="button"
+              onClick={() => handleSelectForm("UB-04")}
+              className="group relative p-5 rounded-xl border-2 border-zinc-200 dark:border-zinc-700 hover:border-primary hover:bg-primary/5 text-left transition flex flex-col justify-between"
             >
               <div>
                 <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-base text-zinc-700 dark:text-zinc-300">
-                    <FileText className="h-4 w-4 text-zinc-400" />
+                  <span className="inline-flex items-center gap-1.5 font-bold text-base text-zinc-900 dark:text-zinc-100">
+                    <FileText className="h-4 w-4 text-primary" />
                     UB-04
                   </span>
-                  <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                    Coming Soon
+                  <span className="px-2 py-0.5 text-[10px] font-semibold uppercase rounded-full bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">
+                    Institutional
                   </span>
                 </div>
                 <p className="text-xs text-zinc-500 leading-relaxed">
-                  Institutional / Hospital Facility Claims (Revenue Codes, Bill Type, ICD-10-PCS).
+                  Institutional / Hospital Facility Claims (Inpatient/Outpatient Facility Ruleset).
                 </p>
               </div>
-              <div className="mt-4 text-xs font-medium text-zinc-400">
-                Institutional billing coming soon
+              <div className="mt-4 text-xs font-semibold text-primary group-hover:translate-x-0.5 transition-transform">
+                Select UB-04 →
               </div>
-            </div>
+            </button>
           </div>
         )}
 
-        {/* SCREEN 2: INSURANCE & PAYER */}
+        {/* SCREEN 2: INSURANCE, PAYER & POS */}
         {step === 2 && (
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
@@ -161,7 +179,7 @@ export function PreUploadBillingModal({
                   )}
                 </div>
                 <p className="text-xs text-zinc-500 mt-1">
-                  Applies Medicare LCD, NCD & CMS coverage articles during coding.
+                  Applies Medicare LCD, NCD &amp; CMS coverage articles during coding.
                 </p>
               </button>
 
@@ -181,7 +199,7 @@ export function PreUploadBillingModal({
                   )}
                 </div>
                 <p className="text-xs text-zinc-500 mt-1">
-                  Uses general AMA CPT/ICD-10 billing guidelines (Medicare LCD/NCD excluded).
+                  Uses AMA CPT/ICD-10 billing guidelines (Medicare LCD/NCD excluded).
                 </p>
               </button>
             </div>
@@ -189,7 +207,7 @@ export function PreUploadBillingModal({
             {payerCategory === "Medicare" ? (
               <div className="space-y-2 pt-1">
                 <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                  Select Medicare Plan
+                  Select Medicare Plan (Required)
                 </label>
                 <div className="grid gap-2">
                   {MEDICARE_PAYER_OPTIONS.map((plan) => (
@@ -214,7 +232,7 @@ export function PreUploadBillingModal({
             ) : (
               <div className="space-y-2 pt-1">
                 <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                  Select Commercial Payer
+                  Select Commercial Payer (Required)
                 </label>
                 <select
                   value={commercialPayer}
@@ -237,6 +255,28 @@ export function PreUploadBillingModal({
                 </p>
               </div>
             )}
+
+            {/* PLACE OF SERVICE (RECOMMENDED) */}
+            <div className="space-y-1.5 pt-1">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                Place of Service (POS)
+              </label>
+              <select
+                value={placeOfService}
+                onChange={(e) => setPlaceOfService(e.target.value)}
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3 py-2 text-sm text-zinc-900 dark:text-zinc-100"
+              >
+                {POS_OPTIONS.map((pos) => (
+                  <option key={pos.code} value={pos.code}>
+                    {pos.label}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-zinc-500">
+                Ruleset: <b>{ruleset.payer_name}</b> · Form: <b>{claimForm}</b> · Timely Filing:{" "}
+                <b>{ruleset.timely_filing_days} days</b>
+              </p>
+            </div>
           </div>
         )}
 
@@ -252,8 +292,9 @@ export function PreUploadBillingModal({
           {step === 2 && (
             <button
               type="button"
+              disabled={!canProceed}
               onClick={handleContinue}
-              className="px-5 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 transition"
+              className="px-5 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition"
             >
               Continue to Upload →
             </button>
