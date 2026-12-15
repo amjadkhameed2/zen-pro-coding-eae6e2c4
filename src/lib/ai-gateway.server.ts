@@ -126,10 +126,10 @@ async function postChatCompletion(args: {
 
   if (isExaone) {
     body["stream"] = false;
-    body["max_tokens"] = args.opts.max_tokens ?? 16384;
+    body["max_tokens"] = args.opts.max_tokens ?? 4096;
     body["temperature"] = args.opts.temperature ?? 1.0;
     body["top_p"] = 0.95;
-    body["reasoning_effort"] = args.opts.reasoning_effort ?? "high";
+    body["reasoning_effort"] = args.opts.reasoning_effort ?? "low";
   } else {
     if (args.opts.json) body["response_format"] = { type: "json_object" };
     if (args.opts.temperature !== undefined) body["temperature"] = args.opts.temperature;
