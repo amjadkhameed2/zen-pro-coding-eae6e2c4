@@ -11,11 +11,14 @@ import {
 import { toast } from "sonner";
 import { RcmSummaryPanel } from "./RcmSummaryPanel";
 import { Cms1500ClaimPreview } from "../Cms1500ClaimPreview";
+import type { BillableClaim, ValidationResult } from "@/lib/rcm/billable-claim";
+
 type Diagnosis = {
   icd10_cm: string; icd10_description: string;
   icd11?: string | null; icd11_description?: string | null;
   status: string; evidence_quote: string; source_ref?: string | null; reasoning: string; confidence: string;
   supports_medical_necessity?: boolean;
+  evidence_verified?: boolean;
 };
 type Procedure = {
   line_number: number; cpt?: string | null; hcpcs?: string | null; description: string;
@@ -23,9 +26,10 @@ type Procedure = {
   units?: { value: number; rationale: string; source: string };
   dx_pointers: number[]; place_of_service?: string | null;
   evidence_quote: string; source_ref?: string | null; reasoning: string; confidence: string;
+  evidence_verified?: boolean;
 };
 type ScrubCheck = { check: string; category?: string; status: "PASS" | "WARNING" | "ERROR"; detail: string; fix: string };
-type RejectedCode = { code: string; description: string; reason: string };
+type RejectedCode = { code: string; description?: string; reason: string; rule_ref?: string };
 type CodeReview = {
   code: string;
   code_type?: string;
@@ -46,16 +50,18 @@ type ComplianceValidation = {
   required_changes?: string[];
 };
 type Report = {
+  billable_claim?: BillableClaim;
+  validation_result?: ValidationResult;
   diagnoses?: Diagnosis[];
   primary_diagnosis_index?: number;
   procedures?: Procedure[];
   sequencing_rationale?: string;
-  final_recommendation?: { verdict: "READY_TO_BILL" | "FIX_FIRST" | "CANNOT_CODE_SAFELY"; statement: string; missing_items?: string[] };
+  final_recommendation?: { verdict: "READY_TO_BILL" | "FIX_FIRST" | "FIX_REQUIRED" | "CANNOT_CODE_SAFELY"; statement: string; missing_items?: string[] };
   scrubbing?: { checks?: ScrubCheck[] };
   rejected_codes?: RejectedCode[];
   documentation_gaps?: { area: string; description: string; impact_on_coding: string; severity: string }[];
   confidence_score?: { value: number; label: string; uncertainties?: string[]; how_to_resolve?: string };
-  denial_risk?: { level: "Low" | "Medium" | "High"; top_reasons?: string[] };
+  denial_risk?: { level: "Low" | "Medium" | "Moderate" | "High"; top_reasons?: string[] };
   overall_confidence?: string;
   coder_summary?: string;
   compliance_validation?: ComplianceValidation;
@@ -122,10 +128,69 @@ export function CodingReportPanel({
     );
   }
   const r = report.report as Report;
-  const procedures = r.procedures ?? [];
-  const diagnoses = r.diagnoses ?? [];
+  const canonical = r.billable_claim;
+  const vr = r.validation_result ?? canonical?.validation_result;
+
+  // Law 1: Render from canonical BillableClaim when present so UI/JSON/Excel/PDF always agree
+  const procedures: Procedure[] = canonical
+    ? canonical.procedures.map((line) => {
+        const rawMatch = (r.procedures ?? []).find((p) => p.line_number === line.line_number);
+        return {
+          line_number: line.line_number,
+          cpt: line.code_type === "CPT" ? line.code : null,
+          hcpcs: line.code_type === "HCPCS" ? line.code : null,
+          description: line.description || rawMatch?.description || "",
+          modifiers: line.modifiers.map((m) => ({
+            code: m,
+            rationale: rawMatch?.modifiers?.find((rm) => rm.code === m)?.rationale ?? "Rule-verified modifier",
+          })),
+          units: {
+            value: line.units,
+            rationale: rawMatch?.units?.rationale ?? "Verified units",
+            source: rawMatch?.units?.source ?? "Claim line",
+          },
+          dx_pointers: line.dx_pointers_one_based,
+          place_of_service: line.place_of_service,
+          evidence_quote: line.evidence_quote,
+          source_ref: rawMatch?.source_ref ?? null,
+          reasoning: rawMatch?.reasoning ?? "",
+          confidence: rawMatch?.confidence ?? "High",
+          evidence_verified: line.evidence_verified,
+        };
+      })
+    : (r.procedures ?? []);
+
+  const diagnoses: Diagnosis[] = canonical
+    ? canonical.diagnoses.map((d) => {
+        const rawMatch = (r.diagnoses ?? []).find((rd) => rd.icd10_cm === d.icd10_cm);
+        return {
+          icd10_cm: d.icd10_cm,
+          icd10_description: d.icd10_description,
+          status: rawMatch?.status ?? "confirmed",
+          evidence_quote: d.evidence_quote,
+          source_ref: rawMatch?.source_ref ?? null,
+          reasoning: rawMatch?.reasoning ?? "",
+          confidence: rawMatch?.confidence ?? "High",
+          supports_medical_necessity: rawMatch?.supports_medical_necessity ?? true,
+          evidence_verified: d.evidence_verified,
+        };
+      })
+    : (r.diagnoses ?? []);
+
+  const primaryDxIndex = canonical
+    ? canonical.primary_diagnosis_index_zero_based
+    : Math.min(Math.max(0, Number(r.primary_diagnosis_index ?? 0) || 0), Math.max(0, diagnoses.length - 1));
+
+  const rejectedCodes: RejectedCode[] = canonical
+    ? canonical.rejected.map((rej) => ({
+        code: rej.code,
+        description: rej.code_type,
+        reason: `${rej.reason} (${rej.rule_ref})`,
+        rule_ref: rej.rule_ref,
+      }))
+    : (r.rejected_codes ?? []);
+
   const fields = validateReportFields(caseMeta?.demographics, caseMeta?.insurance, caseMeta?.encounter, caseMeta?.conflicts);
-  const rejectedCodes = r.rejected_codes ?? [];
   const documentationGaps = r.documentation_gaps ?? [];
   const conflictRows = fields.filter((f) => f.status === "conflict");
   const scrubChecks = r.scrubbing?.checks ?? [];
@@ -141,7 +206,15 @@ export function CodingReportPanel({
 
   const exportJson = () => {
     auditExport("json");
-    const blob = new Blob([JSON.stringify({ case: caseTitle, generated_at: report.created_at, version: report.version, report: r }, null, 2)], { type: "application/json" });
+    const payload = {
+      case: caseTitle,
+      generated_at: report.created_at,
+      version: report.version,
+      billable_claim: canonical ?? { diagnoses, procedures, rejected: rejectedCodes },
+      validation_result: vr ?? null,
+      report: r,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url; a.download = `${baseName}_ZenPro_Coding_v${report.version}.json`;
@@ -158,9 +231,17 @@ export function CodingReportPanel({
     rows.push("SECTION,FIELD,VALUE");
     for (const f of fields) rows.push(["Patient fields", f.label, f.status === "ok" ? f.value ?? "" : MISSING].map(esc).join(","));
     rows.push("");
-    rows.push("DX#,ICD-10-CM,Description,Supports medical necessity,Source,Confidence");
+    rows.push("DX#,ICD-10-CM,Description,Primary,Evidence Verified,Source,Confidence");
     diagnoses.forEach((d, i) => {
-      rows.push([i + 1, d.icd10_cm, d.icd10_description, d.supports_medical_necessity ? "Yes" : "No", d.source_ref ?? "", d.confidence].map(esc).join(","));
+      rows.push([
+        i + 1,
+        d.icd10_cm,
+        d.icd10_description,
+        i === primaryDxIndex ? "Primary" : "Secondary",
+        d.evidence_verified === false ? "Unverified" : "Verified",
+        d.source_ref ?? "",
+        d.confidence,
+      ].map(esc).join(","));
     });
     rows.push("");
     rows.push("Line,CPT/HCPCS,Description,Modifiers,Units,DX pointers,POS,Source,Confidence");
@@ -200,7 +281,6 @@ export function CodingReportPanel({
 
     document.getElementById("zc-print-clone-wrap")?.remove();
 
-    // A4 portrait with 8mm @page margin -> printable area 194mm x 281mm
     const MM_TO_PX = 96 / 25.4;
     const PAGE_W_MM = 194;
     const PAGE_H_MM = 281;
@@ -213,12 +293,9 @@ export function CodingReportPanel({
     const clone = reportEl.cloneNode(true) as HTMLElement;
     clone.id = "zc-print-clone";
     clone.setAttribute("aria-hidden", "true");
-    // Lock the clone's layout width to the printable page width so measurements
-    // reflect what the printer will render at 100%.
     clone.style.width = `${pageWpx}px`;
     clone.style.maxWidth = `${pageWpx}px`;
 
-    // Offscreen measurement first
     wrap.style.position = "fixed";
     wrap.style.left = "-10000px";
     wrap.style.top = "0";
@@ -226,11 +303,6 @@ export function CodingReportPanel({
     wrap.appendChild(clone);
     document.body.appendChild(wrap);
 
-    // Fit strategy: prefer 100% scale (no shrink). If the report overflows one
-    // A4 page, first tighten internal spacing (zc-compact) — same layout, denser
-    // spacing. Only apply a uniform scale when the report is still slightly
-    // over one page, and never below 0.8. If it is genuinely too long, print at
-    // 100% and let it flow to extra pages with clean section breaks.
     let contentH = clone.scrollHeight;
     let scale = 1;
     if (contentH > pageHpx) {
@@ -247,7 +319,6 @@ export function CodingReportPanel({
 
     clone.style.setProperty("--zc-print-width", `${PAGE_W_MM}mm`);
     clone.style.setProperty("--zc-print-scale", String(scale));
-    // Reserve space for the scaled element in the flow so it prints correctly
     if (scale < 1) wrap.style.height = `${contentH * scale}px`;
 
     document.body.classList.add("zc-print-mode");
@@ -258,14 +329,10 @@ export function CodingReportPanel({
       window.removeEventListener("afterprint", cleanup);
     };
 
-    // afterprint fires when the print dialog is closed or cancelled — never
-    // clean up on a timer, which could remove the clone while it is printing.
     window.addEventListener("afterprint", cleanup);
-    // Give layout a tick to settle before opening the print dialog
     window.requestAnimationFrame(() => window.print());
   };
 
-  // Claim-form pointers are 1-based. Reports made before that rule may be 0-based (they contain a 0).
   const ptrBase = procedures.some((p) => (p.dx_pointers ?? []).includes(0)) ? 0 : 1;
   const maxPtrs = Math.min(7, Math.max(1, ...procedures.map(p => (p.dx_pointers ?? []).length || 1)));
   const dxCols = Array.from({ length: maxPtrs }, (_, i) => i);
@@ -283,7 +350,14 @@ export function CodingReportPanel({
   const docNumber = caseMeta?.document_number || MISSING;
   const codingDone = report.created_at ? new Date(report.created_at).toLocaleDateString() : "—";
   const revisionDone = report.version > 1 ? `v${report.version}` : "—";
-  const verdict = r.final_recommendation?.verdict;
+
+  // Law 5: Single ValidationResult drives top banner, score, and denial risk
+  const verdict = vr?.verdict ?? r.final_recommendation?.verdict;
+  const bannerStatement = vr?.banner_text ?? r.final_recommendation?.statement;
+  const bannerItems = vr ? vr.denial_risk.reasons : (r.final_recommendation?.missing_items ?? []);
+  const displayScore = vr ? vr.scores.clean_claim : r.confidence_score?.value;
+  const displayDenialLevel = vr ? vr.denial_risk.level : r.denial_risk?.level;
+  const displayDenialReasons = vr ? vr.denial_risk.reasons : (r.denial_risk?.top_reasons ?? []);
 
   const groupedScrub: Record<string, ScrubCheck[]> = {};
   for (const c of scrubChecks) {
@@ -343,10 +417,10 @@ export function CodingReportPanel({
             <div className={`zc-avoid-break mb-3 rounded-lg border px-4 py-3 ${verdictStyles(verdict)}`}>
               <p className="text-[10px] font-semibold uppercase tracking-[0.2em]">Final recommendation</p>
               <p className="text-base font-bold">{verdictLabel(verdict)}</p>
-              {r.final_recommendation?.statement && <p className="mt-0.5 text-[12px]">{r.final_recommendation.statement}</p>}
-              {r.final_recommendation?.missing_items && r.final_recommendation.missing_items.length > 0 && (
+              {bannerStatement && <p className="mt-0.5 text-[12px]">{bannerStatement}</p>}
+              {bannerItems.length > 0 && (
                 <ul className="mt-1 list-disc pl-5 text-[11px]">
-                  {r.final_recommendation.missing_items.map((m, i) => <li key={i}>{m}</li>)}
+                  {bannerItems.map((m, i) => <li key={i}>{m}</li>)}
                 </ul>
               )}
             </div>
@@ -354,21 +428,30 @@ export function CodingReportPanel({
 
           {/* Confidence + denial risk */}
           <div className="mb-3 grid gap-3 md:grid-cols-2">
-            {r.confidence_score && (
+            {(displayScore !== undefined || r.confidence_score) && (
               <div className="zc-avoid-break rounded-lg bg-white px-4 py-2.5 ring-1 ring-slate-200">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Confidence score</p>
-                <p className="text-lg font-bold text-slate-900">{r.confidence_score.value}/100 <span className="text-xs font-medium text-slate-500">({r.confidence_score.label})</span></p>
-                {r.confidence_score.uncertainties && r.confidence_score.uncertainties.length > 0 && (
-                  <p className="mt-0.5 text-[11px] text-slate-600">Uncertain: {r.confidence_score.uncertainties.join("; ")}{r.confidence_score.how_to_resolve ? ` — resolve: ${r.confidence_score.how_to_resolve}` : ""}</p>
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Clean Claim &amp; Confidence Score</p>
+                <p className="text-lg font-bold text-slate-900">
+                  {displayScore ?? r.confidence_score?.value}/100{" "}
+                  <span className="text-xs font-medium text-slate-500">
+                    ({verdict === "READY_TO_BILL" ? "Verified" : r.confidence_score?.label ?? "Review required"})
+                  </span>
+                </p>
+                {vr && (
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    Coding Accuracy: {vr.scores.coding_accuracy}% · Documentation: {vr.scores.documentation}%
+                  </p>
                 )}
               </div>
             )}
-            {r.denial_risk && (
+            {(displayDenialLevel || r.denial_risk) && (
               <div className="zc-avoid-break rounded-lg bg-white px-4 py-2.5 ring-1 ring-slate-200">
                 <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Denial risk</p>
-                <p className={`text-lg font-bold ${r.denial_risk.level === "High" ? "text-red-700" : r.denial_risk.level === "Medium" ? "text-amber-700" : "text-emerald-700"}`}>{r.denial_risk.level}</p>
-                {r.denial_risk.top_reasons && r.denial_risk.top_reasons.length > 0 && (
-                  <p className="mt-0.5 text-[11px] text-slate-600">{r.denial_risk.top_reasons.join("; ")}</p>
+                <p className={`text-lg font-bold ${displayDenialLevel === "High" ? "text-red-700" : displayDenialLevel === "Medium" || displayDenialLevel === "Moderate" ? "text-amber-700" : "text-emerald-700"}`}>
+                  {displayDenialLevel}
+                </p>
+                {displayDenialReasons.length > 0 && (
+                  <p className="mt-0.5 text-[11px] text-slate-600">{displayDenialReasons.join("; ")}</p>
                 )}
               </div>
             )}
@@ -392,7 +475,7 @@ export function CodingReportPanel({
             </div>
           </div>
 
-          {/* Header banner — soft, no heavy border */}
+          {/* Header banner */}
           <div className="zc-header mb-5 rounded-lg bg-gradient-to-r from-cyan-50/70 via-white to-slate-50 px-5 py-4 ring-1 ring-slate-200">
             <div className="flex items-center justify-center gap-3">
               <div className="flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-cyan-600 to-slate-700 text-white shadow-sm">
@@ -414,7 +497,7 @@ export function CodingReportPanel({
             </div>
           </div>
 
-          {/* Field validation (screen aid; excluded from print for a clean claim sheet) */}
+          {/* Field validation */}
           <div className="no-print mb-5 rounded-lg bg-white p-3 ring-1 ring-slate-200">
             <h3 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-600">
               <ShieldAlert className="h-3.5 w-3.5 text-primary" />
@@ -438,7 +521,7 @@ export function CodingReportPanel({
             )}
           </div>
 
-          {/* CPT × DX pointer table — soft borders */}
+          {/* CPT × DX pointer table */}
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-600">CPT × DX Pointers</h3>
           <div className="mb-5 overflow-hidden rounded-lg ring-1 ring-slate-200">
             <table className="w-full border-collapse text-sm">
@@ -501,7 +584,8 @@ export function CodingReportPanel({
                     <div className="flex flex-wrap items-baseline gap-2">
                       <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">DX{i + 1}</span>
                       <span className="font-mono text-[13px] font-bold text-slate-900">{d.icd10_cm}</span>
-                      {i === r.primary_diagnosis_index && <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-cyan-800">Primary</span>}
+                      {i === primaryDxIndex && <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-cyan-800">Primary</span>}
+                      {d.evidence_verified === false && <span className="rounded bg-red-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-red-800">Unverified Quote</span>}
                     </div>
                     <p className="mt-0.5 text-[12px] text-slate-700">{d.icd10_description}</p>
                     <p className="mt-0.5 text-[10px] text-slate-400">Source: {d.source_ref || "—"} · Evidence: "{d.evidence_quote}"</p>
@@ -524,6 +608,7 @@ export function CodingReportPanel({
                             {p.modifiers.map(m => m.code).join(", ")}
                           </span>
                         )}
+                        {p.evidence_verified === false && <span className="rounded bg-red-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-red-800">Unverified Quote</span>}
                       </div>
                       <p className="mt-0.5 text-[12px] text-slate-700">{p.description}</p>
                       <p className="mt-0.5 text-[10px] text-slate-400">
@@ -544,7 +629,9 @@ export function CodingReportPanel({
             <h3 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-600">
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
               Scrubbing Results
-              {errorCount > 0 ? (
+              {verdict === "READY_TO_BILL" ? (
+                <Badge className="border-emerald-200 bg-emerald-50 text-emerald-800">All passed</Badge>
+              ) : errorCount > 0 ? (
                 <Badge variant="destructive">{errorCount} error{errorCount > 1 ? "s" : ""}</Badge>
               ) : warnCount > 0 ? (
                 <Badge className="border-amber-200 bg-amber-50 text-amber-800">{warnCount} warning{warnCount > 1 ? "s" : ""}</Badge>
@@ -573,17 +660,17 @@ export function CodingReportPanel({
             </div>
           </div>
 
-          {/* Compliance validation — payer / NCCI / CMS / LCD / code-set checks */}
+          {/* Compliance validation */}
           {cv && (
             <div className="zc-avoid-break mb-5">
               <h3 className="mb-2 flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-600">
                 <ShieldAlert className="h-3.5 w-3.5 text-primary" />
                 Compliance Validation
-                {cv.overall === "VALIDATED" && (
+                {(cv.overall === "VALIDATED" || cv.overall === "READY_TO_BILL") && (
                   <Badge className="border-emerald-200 bg-emerald-50 text-emerald-800">Validated</Badge>
                 )}
                 {cv.overall === "FIX_REQUIRED" && (
-                  <Badge className="border-amber-200 bg-amber-50 text-amber-800">Fixes applied</Badge>
+                  <Badge className="border-amber-200 bg-amber-50 text-amber-800">Review required</Badge>
                 )}
                 {cv.overall === "NOT_BILLABLE" && <Badge variant="destructive">Not billable</Badge>}
                 {cv.payer_ruleset && (
@@ -598,8 +685,8 @@ export function CodingReportPanel({
                   )}
                   {(cv.guideline_checks ?? []).map((c, i) => (
                     <li key={i} className="flex items-start gap-2 text-[12px] leading-snug">
-                      {c.status === "PASS" ? (
-                        <Badge className="gap-1 border-emerald-200 bg-emerald-50 text-emerald-800"><CheckCircle2 className="h-3 w-3" />Pass</Badge>
+                      {c.status === "PASS" || c.status === "FIXED" ? (
+                        <Badge className="gap-1 border-emerald-200 bg-emerald-50 text-emerald-800"><CheckCircle2 className="h-3 w-3" />{c.status === "FIXED" ? "Fixed" : "Pass"}</Badge>
                       ) : c.status === "FAIL" ? (
                         <Badge className="gap-1 border-red-200 bg-red-50 text-red-800"><XCircle className="h-3 w-3" />Fail</Badge>
                       ) : (
@@ -673,7 +760,7 @@ export function CodingReportPanel({
           <div className="zc-avoid-break mb-5">
             <h3 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-600">
               <Ban className="h-3.5 w-3.5 text-slate-500" />
-              Codes Considered & Rejected
+              Codes Considered &amp; Rejected
             </h3>
             <div className="rounded-lg bg-white p-3 ring-1 ring-slate-200">
               {rejectedCodes.length === 0 ? (
@@ -683,7 +770,7 @@ export function CodingReportPanel({
                   {rejectedCodes.map((c, i) => (
                     <li key={i} className="text-[12px] leading-snug">
                       <span className="mr-2 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700">{c.code}</span>
-                      <span className="font-semibold text-slate-900">{c.description}:</span>{" "}
+                      {c.description && <span className="font-semibold text-slate-900">{c.description}: </span>}
                       <span className="text-slate-700">{c.reason}</span>
                     </li>
                   ))}
