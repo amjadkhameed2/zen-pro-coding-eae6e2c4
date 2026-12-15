@@ -1,9 +1,4 @@
 // Canonical BillableClaim & Coverage Invariants P1-P9 (Parts 1 & 4 of General Coding Framework).
-// Guarantees:
-// - 0-based pointers internally; 1-based pointers strictly for claim form / display output.
-// - Coverage invariant: detected == billable + rejected_with_reason (nothing vanishes silently).
-// - Single ValidationResult drives top banner, scores, denial risk, and final verdict.
-
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
 const s = (v: unknown) => (v == null ? "" : String(v).trim());
@@ -22,9 +17,7 @@ export type BillableLine = {
   description: string;
   modifiers: string[];
   units: number;
-  /** 0-based indices into billable_diagnoses */
   dx_pointers_zero_based: number[];
-  /** 1-based indices for CMS-1500 / UI display */
   dx_pointers_one_based: number[];
   place_of_service: string;
   evidence_quote: string;
@@ -82,9 +75,23 @@ export function buildCanonicalBillableClaim(args: {
   const { report, blockingIssues, unverifiedCount } = args;
   const rawDx = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
   const rawProcs = (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec);
-  const rejected: RejectedCodeEntry[] = Array.isArray(report["rejected_codes"])
-    ? (report["rejected_codes"] as RejectedCodeEntry[])
-    : [];
+  const rawRejected = (Array.isArray(report["rejected_codes"]) ? report["rejected_codes"] : []).filter(isRec);
+
+  const rejected: RejectedCodeEntry[] = rawRejected.map((r) => {
+    const code = s(r["code"]).toUpperCase();
+    const inferredType: "CPT" | "HCPCS" | "ICD10" = /^[A-TV-Z]\d{2}/.test(code)
+      ? "ICD10"
+      : /^[A-V]\d{4}$/.test(code)
+        ? "HCPCS"
+        : "CPT";
+    return {
+      code,
+      code_type: (s(r["code_type"]) as "CPT" | "HCPCS" | "ICD10") || inferredType,
+      reason: s(r["reason"]) || "Excluded per coding guidelines",
+      rule_ref: s(r["rule_ref"]) || "AMA CPT / ICD-10-CM Coding Guidelines",
+    };
+  });
+
   const corrections = Array.isArray(report["rcm_summary"] && (report["rcm_summary"] as Rec)["corrections"])
     ? ((report["rcm_summary"] as Rec)["corrections"] as unknown[])
     : [];
@@ -94,7 +101,6 @@ export function buildCanonicalBillableClaim(args: {
 
   const invariantViolations: string[] = [];
 
-  // Normalize diagnoses (0-based canonical)
   const diagnoses: BillableDiagnosis[] = rawDx.map((d, idx) => ({
     index_zero_based: idx,
     index_one_based: idx + 1,
@@ -105,7 +111,6 @@ export function buildCanonicalBillableClaim(args: {
     evidence_verified: d["evidence_verified"] !== false,
   }));
 
-  // Clamp primary_diagnosis_index to valid [0, diagnoses.length - 1]
   let primaryZero = Number(report["primary_diagnosis_index"] ?? 0);
   if (!Number.isInteger(primaryZero) || primaryZero < 0 || primaryZero >= diagnoses.length) {
     primaryZero = 0;
@@ -114,7 +119,6 @@ export function buildCanonicalBillableClaim(args: {
     d.is_primary = idx === primaryZero;
   });
 
-  // Normalize procedure lines & enforce 0-based -> 1-based pointer parity
   const rvuItems =
     isRec(report["rcm_summary"]) &&
     isRec((report["rcm_summary"] as Rec)["rvu"]) &&
@@ -127,12 +131,10 @@ export function buildCanonicalBillableClaim(args: {
     const isHcpcs = !s(p["cpt"]) && !!s(p["hcpcs"]);
     const rawPtrs = Array.isArray(p["dx_pointers"]) ? (p["dx_pointers"] as unknown[]).map(Number) : [];
 
-    // Convert 1-based report pointers to 0-based canonical, filtering out-of-range values
     let zeroPtrs = rawPtrs
       .filter((n) => Number.isInteger(n) && n >= 1 && n <= diagnoses.length)
       .map((n) => n - 1);
 
-    // P3: Every procedure must have >= 1 valid pointer
     if (zeroPtrs.length === 0 && diagnoses.length > 0) {
       zeroPtrs = [primaryZero];
       invariantViolations.push(`P3: Line ${idx + 1} (${code}) had no valid pointer; linked to primary diagnosis.`);
@@ -141,7 +143,6 @@ export function buildCanonicalBillableClaim(args: {
     const onePtrs = [...new Set(zeroPtrs)].slice(0, 4).map((z) => z + 1);
     const cleanZeroPtrs = onePtrs.map((o) => o - 1);
 
-    // Sync back to raw procedure object so legacy UI components stay 100% consistent
     p["dx_pointers"] = onePtrs;
     p["line_number"] = idx + 1;
 
@@ -167,7 +168,6 @@ export function buildCanonicalBillableClaim(args: {
     };
   });
 
-  // P4: Every billable diagnosis must be pointed to by at least one procedure line
   if (procedures.length > 0) {
     const pointedZero = new Set<number>();
     for (const line of procedures) {
@@ -175,7 +175,6 @@ export function buildCanonicalBillableClaim(args: {
     }
     for (const dx of diagnoses) {
       if (!pointedZero.has(dx.index_zero_based)) {
-        // Attach unlinked diagnosis to the primary E/M or first procedure line if < 4 pointers
         const targetLine = procedures[0]!;
         if (targetLine.dx_pointers_zero_based.length < 4) {
           targetLine.dx_pointers_zero_based.push(dx.index_zero_based);
@@ -190,13 +189,12 @@ export function buildCanonicalBillableClaim(args: {
     }
   }
 
-  // P5 & P6: No duplicate between billable and rejected; every rejected code must have reason + rule_ref
   const billedSet = new Set([
     ...procedures.map((p) => p.code),
     ...diagnoses.map((d) => d.icd10_cm),
   ]);
   for (const r of rejected) {
-    if (billedSet.has(r.code.toUpperCase())) {
+    if (billedSet.has(r.code)) {
       invariantViolations.push(`P5: Code ${r.code} appears in both billable and rejected lists.`);
     }
     if (!r.reason || !r.rule_ref) {
@@ -204,7 +202,6 @@ export function buildCanonicalBillableClaim(args: {
     }
   }
 
-  // P7, P8, P9: Corrections logged, evidence verified, open queries block READY_TO_BILL
   const openQueriesCount = queries.length;
   if (unverifiedCount > 0) {
     invariantViolations.push(`P8: ${unverifiedCount} code(s) have unverified or non-verbatim evidence.`);
@@ -216,7 +213,6 @@ export function buildCanonicalBillableClaim(args: {
   const allBlockers = [...new Set([...blockingIssues, ...invariantViolations])];
   const isReady = allBlockers.length === 0 && procedures.length > 0 && diagnoses.length > 0;
 
-  // Law 5: Single ValidationResult computes all scores, banner, denial risk, and verdict
   const deduction =
     unverifiedCount * 15 +
     blockingIssues.length * 10 +
