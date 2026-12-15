@@ -4,7 +4,7 @@ import { getCptMetadataFromTurso, resolveSpecificIcdFromTurso } from "./turso-gr
 import { applyUniversalCmsRules } from "./universal-cms-rules.guard";
 import { runDeterministicRuleEngine } from "../rule-engine";
 import { buildCanonicalBillableClaim } from "../billable-claim";
-import { reviewClaim } from "../claim-review";
+import { reviewClaim, sanitizeValidation } from "../claim-review";
 
 function normalizeText(str: string): string {
   return str.toLowerCase().replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
@@ -106,7 +106,7 @@ async function runFinalClaimGateWithTurso(
         let officialDesc = String(dbCheck.rows[0].long_description || "");
         let officialLower = officialDesc.toLowerCase();
 
-        // General Turso ICD-10 Specificity Upgrade (replaces "unspecified" codes when clinical note provides exact specificity)
+        // General Turso ICD-10 Specificity Upgrade
         const specificMatch = await resolveSpecificIcdFromTurso(
           turso,
           String(dx.icd10_cm),
@@ -203,7 +203,9 @@ async function runFinalClaimGateWithTurso(
     }
   }
 
-  // 2. Fetch Turso CPT Metadata & Run Deterministic Keyword/Auto-Rule Engine + Turso Universal CMS Rules
+  // 2. Run Turso Universal CMS Rules (Descriptor matching + Coverage recovery) & Deterministic Rule Engine
+  await applyUniversalCmsRules(turso, sourceNote, procedures, corrections, blockingIssues, meta?.dosList?.[0], diagnoses);
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const cptList = procedures.map((p: any) => p.cpt).filter(Boolean);
   const cptMetaMap = await getCptMetadataFromTurso(turso, cptList);
@@ -216,8 +218,6 @@ async function runFinalClaimGateWithTurso(
     corrections,
     blockingIssues,
   });
-
-  await applyUniversalCmsRules(turso, sourceNote, procedures, corrections, blockingIssues, meta?.dosList?.[0]);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const emLine = procedures.find((p: any) => /^992(0[2-5]|1[1-5]|2[1-3]|8[1-5])$/.test(p.cpt));
@@ -407,7 +407,7 @@ async function runFinalClaimGateWithTurso(
     report.dos_covered = meta.dosList;
   }
 
-  // Re-run deterministic review AFTER all Turso DB & rule-engine auto-additions (e.g., 90471) so stale warnings clear
+  // Re-run deterministic review & sanitize stale AI validation entries AFTER all DB & rule-engine fixes
   const postDbReview = reviewClaim({
     report,
     recordText: sourceNote,
@@ -421,6 +421,13 @@ async function runFinalClaimGateWithTurso(
       findings: postDbReview.findings,
     };
     report.rcm_summary.physician_queries = postDbReview.queries;
+  }
+  if (report.compliance_validation) {
+    const san = sanitizeValidation(report.compliance_validation, report, sourceNote);
+    report.compliance_validation = san.validation;
+  }
+  for (const r of postDbReview.reasons) {
+    if (!blockingIssues.includes(r)) blockingIssues.push(r);
   }
 
   // 5. Build Canonical BillableClaim & Enforce Invariants P1-P9 + Single ValidationResult (Laws 1, 2, 5, 6)
