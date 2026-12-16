@@ -10,6 +10,27 @@ function normalizeText(str: string): string {
   return str.toLowerCase().replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
+/** Strips LLM chain-of-thought deliberation phrases so reasoning is 1-2 clean sentences matching the final code. */
+function cleanDeliberationReasoning(reasoning: string, finalCode: string, description: string): string {
+  const raw = String(reasoning || "").trim();
+  if (!raw) return description;
+
+  const sentences = raw
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .filter(
+      (s) =>
+        !/^(while|however|wait|let'?s|here we have|although|note:|aligned from|auto-corrected from)\b/i.test(s) &&
+        !/\bsupporting\s+\d{5}\b/i.test(s),
+    );
+
+  if (sentences.length > 0) {
+    return sentences.slice(0, 2).join(" ");
+  }
+  return `Supported by clinical documentation for ${finalCode} (${description}).`;
+}
+
 export function computeExactAge(dobIso: string, dosIso: string): number | null {
   const dob = new Date(dobIso);
   const dos = new Date(dosIso);
@@ -90,6 +111,27 @@ async function runFinalClaimGateWithTurso(
   const procedures = report.procedures || [];
   const corrections = report.rcm_summary?.corrections || [];
   const blockingIssues: string[] = [];
+
+  // Sync any earlier `em_auto_corrected` (from coding.functions.ts) into `corrections[]` so audit trail is complete
+  const existingEmFix = report.rcm_summary?.em_auto_corrected;
+  if (
+    existingEmFix &&
+    existingEmFix.from &&
+    existingEmFix.to &&
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    !corrections.some((c: any) => c.before === existingEmFix.from && c.after === existingEmFix.to)
+  ) {
+    corrections.push({
+      line: 1,
+      code: existingEmFix.to,
+      before: existingEmFix.from,
+      after: existingEmFix.to,
+      rule_ref: "AMA CPT E/M MDM & Patient Status Table",
+      reason: existingEmFix.reason || `Aligned from ${existingEmFix.from} to ${existingEmFix.to}.`,
+      applied_by: "RuleEngine",
+      timestamp: new Date().toISOString(),
+    });
+  }
 
   // 1. Validate ICD-10 Existence, Specificity (via Turso `icd10_codes`) & Verbatim Evidence
   let unverifiedCount = 0;
@@ -200,13 +242,11 @@ async function runFinalClaimGateWithTurso(
     }
   }
 
-  // 2. Run Turso Universal CMS Rules + Deterministic Rule Engine (code selection & inclusive bounds BEFORE RVU/Mod 51 ranking)
+  // 2. Run Turso Universal CMS Rules (Descriptor matching, Coverage recovery, Strip unneeded Mod 59) & Deterministic Rule Engine
   await applyUniversalCmsRules(turso, sourceNote, procedures, corrections, blockingIssues, meta?.dosList?.[0], diagnoses);
 
-  // Fetch fresh Turso CPT metadata AFTER universal CMS rules (so 12004->12002 gets 12002's RVU 1.11 before Mod 51 ranking!)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const preRankMetaMap = await getCptMetadataFromTurso(turso, procedures.map((p: any) => p.cpt).filter(Boolean));
-
+  const preRankMetaMap = await getCptMetadataFromTurso(turso, procedures.map((p: any) => p.cpt || p.hcpcs).filter(Boolean));
   runDeterministicRuleEngine({
     sourceNote,
     procedures,
@@ -216,9 +256,8 @@ async function runFinalClaimGateWithTurso(
     blockingIssues,
   });
 
-  // Re-fetch metadata & re-run Modifier 51 ranking after deterministic size-band rules (e.g., 12004 -> 12002)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const postBandMetaMap = await getCptMetadataFromTurso(turso, procedures.map((p: any) => p.cpt).filter(Boolean));
+  const postBandMetaMap = await getCptMetadataFromTurso(turso, procedures.map((p: any) => p.cpt || p.hcpcs).filter(Boolean));
   runDeterministicRuleEngine({
     sourceNote,
     procedures,
@@ -228,7 +267,7 @@ async function runFinalClaimGateWithTurso(
     blockingIssues,
   });
 
-  // Persistent New vs Established E/M Category Enforcement (prevents 99214 regression on New Patient notes)
+  // Persistent New vs Established E/M Category Enforcement
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const emLine = procedures.find((p: any) => /^992(0[2-5]|1[1-5]|2[1-3]|8[1-5])$/.test(p.cpt));
   const isNewPatientNote = /\b(new\s+patient|new\s+to\s+this\s+(?:practice|clinic|urgent\s+care|office))\b/.test(normSource);
@@ -376,14 +415,24 @@ async function runFinalClaimGateWithTurso(
     }
   }
 
-  // 3. Overwrite ALL Procedure Descriptors from Official Turso `cpt_codes` (eliminates corrupted LLM descriptions like "5.7-12.6 cm")
+  // 3. Overwrite ALL Procedure Descriptors from Official Turso `cpt_codes`, enforce CPT vs HCPCS, & strip chain-of-thought reasoning
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const finalMetaMap = await getCptMetadataFromTurso(turso, procedures.map((p: any) => p.cpt).filter(Boolean));
+  const finalMetaMap = await getCptMetadataFromTurso(turso, procedures.map((p: any) => p.cpt || p.hcpcs).filter(Boolean));
 
   for (const proc of procedures) {
-    if (proc.cpt && finalMetaMap[proc.cpt]?.description) {
-      proc.description = finalMetaMap[proc.cpt]!.description;
+    const rawCode = String(proc.cpt || proc.hcpcs || "").trim().toUpperCase();
+    if (/^[A-V]\d{4}$/.test(rawCode)) {
+      proc.hcpcs = rawCode;
+      proc.cpt = null;
+    } else {
+      proc.cpt = rawCode;
+      proc.hcpcs = null;
     }
+
+    if (rawCode && finalMetaMap[rawCode]?.description) {
+      proc.description = finalMetaMap[rawCode]!.description;
+    }
+    proc.reasoning = cleanDeliberationReasoning(proc.reasoning, rawCode, String(proc.description || ""));
 
     const pos = String(proc.place_of_service || "");
     if (pos === "21" || pos === "23") {
@@ -433,7 +482,7 @@ async function runFinalClaimGateWithTurso(
     if (!pNorm || /(\.{3}|…)/.test(pQuote) || !normSource.includes(pNorm)) {
       proc.evidence_verified = false;
       unverifiedCount++;
-      blockingIssues.push(`Line ${proc.line_number} (${proc.cpt}): Evidence quote is missing, truncated, or not verbatim.`);
+      blockingIssues.push(`Line ${proc.line_number} (${rawCode}): Evidence quote is missing, truncated, or not verbatim.`);
     } else {
       proc.evidence_verified = true;
     }
@@ -446,12 +495,13 @@ async function runFinalClaimGateWithTurso(
     let totalWorkRvu = 0;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     report.rcm_summary.rvu.items = procedures.map((p: any) => {
-      const dbMeta = finalMetaMap[p.cpt];
+      const c = String(p.cpt || p.hcpcs || "").trim().toUpperCase();
+      const dbMeta = finalMetaMap[c];
       const wRvu = dbMeta?.work_rvu || 0;
       totalWorkRvu += wRvu;
       return {
         rvu: wRvu,
-        code: p.cpt,
+        code: c,
         line: p.line_number,
         note: dbMeta ? `Work RVU from CMS PFS (Global: ${dbMeta.glob_days || "N/A"})` : "RVU not in PFS",
         allowed: null,
@@ -468,7 +518,7 @@ async function runFinalClaimGateWithTurso(
     report.dos_covered = meta.dosList;
   }
 
-  // Re-run deterministic review & sanitize stale AI validation entries AFTER all DB & rule-engine fixes
+  // 5. Re-run deterministic review, scrub stale narrative/scrubbing references, & build canonical BillableClaim
   const postDbReview = reviewClaim({
     report,
     recordText: sourceNote,
@@ -491,7 +541,34 @@ async function runFinalClaimGateWithTurso(
     if (!blockingIssues.includes(r)) blockingIssues.push(r);
   }
 
-  // 5. Build Canonical BillableClaim & Enforce Invariants P1-P12 + Single ValidationResult
+  // Scrub stale `before` codes from `coder_summary`, `sequencing_rationale`, and `scrubbing.checks`
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const activeCodeSet = new Set(procedures.map((p: any) => String(p.cpt || p.hcpcs || "").toUpperCase()));
+  let summaryText = String(report.coder_summary || "");
+  let seqText = String(report.sequencing_rationale || "");
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  for (const corr of corrections as any[]) {
+    const before = String(corr.before || "").trim();
+    const after = String(corr.after || "").trim();
+    if (/^\d{5}$/.test(before) && /^\d{5}/.test(after) && !activeCodeSet.has(before)) {
+      const re = new RegExp(`\\b${before}(?:-\\d{2})?\\b`, "g");
+      summaryText = summaryText.replace(re, after);
+      seqText = seqText.replace(re, after);
+    }
+  }
+  if (summaryText) report.coder_summary = summaryText;
+  if (seqText) report.sequencing_rationale = seqText;
+
+  if (report.scrubbing && Array.isArray(report.scrubbing.checks)) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    report.scrubbing.checks = report.scrubbing.checks.filter((chk: any) => {
+      const detail = String(chk?.detail || "");
+      const staleMod59 = /modifier\s+59\b/i.test(detail) && /not\s+required/i.test(detail);
+      return !staleMod59;
+    });
+  }
+
+  // Build Canonical BillableClaim (auto-resolves P5 rejected overlaps & validates P1-P12)
   const billableClaim = buildCanonicalBillableClaim({
     report,
     blockingIssues,
@@ -506,6 +583,12 @@ async function runFinalClaimGateWithTurso(
   report.primary_diagnosis_index = billableClaim.primary_diagnosis_index_zero_based;
 
   const vr = billableClaim.validation_result;
+  // Unify rcm_summary.review.verdict with single ValidationResult
+  if (report.rcm_summary?.review) {
+    report.rcm_summary.review.verdict = vr.verdict === "READY_TO_BILL" ? "READY_TO_BILL" : "FIX_FIRST";
+    report.rcm_summary.review.reasons = vr.denial_risk.reasons;
+  }
+
   if (vr.verdict === "FIX_REQUIRED") {
     report.final_recommendation = {
       ...report.final_recommendation,
@@ -518,12 +601,14 @@ async function runFinalClaimGateWithTurso(
       report.compliance_validation.overall = "FIX_REQUIRED";
       report.compliance_validation.required_changes = vr.denial_risk.reasons;
     }
+    const label = vr.scores.clean_claim >= 85 ? "Moderate" : "Low";
     report.confidence_score = {
-      label: vr.scores.clean_claim >= 85 ? "Moderate" : "Low",
+      label,
       value: vr.scores.clean_claim,
       uncertainties: vr.denial_risk.reasons,
       how_to_resolve: "Resolve flagged items and physician queries before claim submission.",
     };
+    report.overall_confidence = label;
     if (report.rcm_summary?.scores) {
       report.rcm_summary.scores.overall = vr.scores.clean_claim;
       report.rcm_summary.scores.label = "Review required";
@@ -544,13 +629,13 @@ async function runFinalClaimGateWithTurso(
       report.compliance_validation.overall = "READY_TO_BILL";
       report.compliance_validation.required_changes = [];
     }
-    // Standardize confidence_score to 0-100 scale (never leave LLM 0-1 value like `1`)
     report.confidence_score = {
       label: "High",
       value: vr.scores.clean_claim,
       uncertainties: [],
       how_to_resolve: "None",
     };
+    report.overall_confidence = "High";
     if (report.rcm_summary?.scores) {
       report.rcm_summary.scores.overall = vr.scores.clean_claim;
       report.rcm_summary.scores.label = "Ready to bill";
