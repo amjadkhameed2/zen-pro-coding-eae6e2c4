@@ -1,7 +1,4 @@
 // Deterministic Keyword & Auto-Rule Engine (Parts 2 & 3 of General Coding Framework).
-// Maps documented clinical keywords & positive/negative findings to CPT/ICD-10 rules
-// without case-specific hardcoding.
-
 export type CorrectionEntry = {
   line?: number;
   code: string;
@@ -31,6 +28,9 @@ function logCorrection(
     timestamp: new Date().toISOString(),
   });
 }
+
+// Families that NEVER take Modifier 51 per AMA CPT & CMS PFS rules
+export const MODIFIER_51_EXCLUDED_RE = /^(907\d\d|904\d\d|905\d\d|906\d\d|963\d\d|964\d\d|992\d\d|993\d\d|994\d\d|8\d{4}|G000[89]|G0010)$/;
 
 // ------------------------------------------------------------------ 2.1 Joint-Size -> CPT
 const JOINT_RULES: Array<{
@@ -93,7 +93,7 @@ export function enforceJointSizeRules(
   }
 }
 
-// ------------------------------------------------------------------ 2.2 & 3.6 & 3.7 Lesion Excision Size + Pathology-Pending Rule
+// ------------------------------------------------------------------ 2.2 Lesion Excision Size + Pathology-Pending Rule (Inclusive Upper Bounds)
 const BENIGN_LESION_BANDS: Array<{ maxCm: number; code: string }> = [
   { maxCm: 0.5, code: "11400" },
   { maxCm: 1.0, code: "11401" },
@@ -165,13 +165,110 @@ export function enforceLesionExcisionRules(
   }
 }
 
+// ------------------------------------------------------------------ 2.6 Laceration Repair Complexity, Site & Inclusive Length Bands
+const LACERATION_RE = /^120(0[1-7]|1[1-8]|3[1-7]|4[1-7]|5[1-7])$/;
+const FACE_SITE_RE = /\b(face|facial|forehead|eyebrow|eyelid|cheek|chin|nose|nasal|lip|ear|auricle|mucous\s+membrane)\b/i;
+
+const SIMPLE_EXTREMITY_BANDS: Array<{ maxCm: number; code: string }> = [
+  { maxCm: 2.5, code: "12001" },
+  { maxCm: 7.5, code: "12002" },
+  { maxCm: 12.5, code: "12004" },
+  { maxCm: 20.0, code: "12005" },
+  { maxCm: 30.0, code: "12006" },
+  { maxCm: Infinity, code: "12007" },
+];
+
+const SIMPLE_FACE_BANDS: Array<{ maxCm: number; code: string }> = [
+  { maxCm: 2.5, code: "12011" },
+  { maxCm: 5.0, code: "12013" },
+  { maxCm: 7.5, code: "12014" },
+  { maxCm: 12.5, code: "12015" },
+  { maxCm: 20.0, code: "12016" },
+  { maxCm: 30.0, code: "12017" },
+  { maxCm: Infinity, code: "12018" },
+];
+
+const INTERMEDIATE_EXTREMITY_BANDS: Array<{ maxCm: number; code: string }> = [
+  { maxCm: 2.5, code: "12031" },
+  { maxCm: 7.5, code: "12032" },
+  { maxCm: 12.5, code: "12034" },
+  { maxCm: 20.0, code: "12035" },
+  { maxCm: 30.0, code: "12036" },
+  { maxCm: Infinity, code: "12037" },
+];
+
+const INTERMEDIATE_FACE_BANDS: Array<{ maxCm: number; code: string }> = [
+  { maxCm: 1.0, code: "12051" },
+  { maxCm: 2.5, code: "12052" },
+  { maxCm: 5.0, code: "12053" },
+  { maxCm: 7.5, code: "12054" },
+  { maxCm: 12.5, code: "12055" },
+  { maxCm: 20.0, code: "12056" },
+  { maxCm: 30.0, code: "12057" },
+];
+
+export function enforceLacerationRepairRules(
+  sourceNote: string,
+  procedures: Rec[],
+  corrections: CorrectionEntry[],
+) {
+  const norm = normalize(sourceNote);
+  const isSimpleNote =
+    /\b(simple\s+repair|simple\s+closure|superficial\s+laceration)\b/i.test(norm) &&
+    !/\b(deep\s+layer|fascia|muscle\s+closure|subcutaneous\s+sutures|vicryl|monocryl)\b/i.test(norm);
+
+  for (const proc of procedures) {
+    const code = s(proc["cpt"]).toUpperCase();
+    if (!LACERATION_RE.test(code)) continue;
+
+    const quote = s(proc["evidence_quote"]);
+    const isFace = FACE_SITE_RE.test(quote);
+    const isSimpleLine = isSimpleNote || /\bsimple\b/i.test(quote);
+
+    let sizeMatch = /(\d+(?:\.\d+)?)\s*cm\b/i.exec(quote);
+    if (!sizeMatch) {
+      const siteWords = isFace
+        ? ["forehead", "face", "eyebrow", "eyelid", "cheek", "chin", "nose", "lip", "ear"]
+        : ["forearm", "arm", "hand", "finger", "leg", "thigh", "foot", "toe", "scalp", "neck", "trunk"];
+      const noteLine = sourceNote
+        .split(/\r?\n/)
+        .find((l) => siteWords.some((w) => l.toLowerCase().includes(w)) && /\d+(?:\.\d+)?\s*cm\b/i.test(l));
+      if (noteLine) sizeMatch = /(\d+(?:\.\d+)?)\s*cm\b/i.exec(noteLine);
+    }
+
+    const cm = sizeMatch ? Number.parseFloat(sizeMatch[1]!) : null;
+    if (cm === null || Number.isNaN(cm)) continue;
+
+    const bands = isSimpleLine
+      ? isFace
+        ? SIMPLE_FACE_BANDS
+        : SIMPLE_EXTREMITY_BANDS
+      : isFace
+        ? INTERMEDIATE_FACE_BANDS
+        : INTERMEDIATE_EXTREMITY_BANDS;
+
+    const expected = bands.find((b) => cm <= b.maxCm)!.code;
+    if (expected !== code) {
+      proc["cpt"] = expected;
+      logCorrection(corrections, {
+        line: Number(proc["line_number"]) || 1,
+        code: expected,
+        before: code,
+        after: expected,
+        rule_ref: "CPT Integumentary Repair Inclusive Size-Band Table (12001–12057)",
+        reason: `Mapped ${isSimpleLine ? "simple" : "intermediate"} ${isFace ? "facial" : "extremity/trunk"} repair (${cm} cm, inclusive upper bound) from ${code} to ${expected}.`,
+      });
+    }
+  }
+}
+
 // ------------------------------------------------------------------ 3.1 - 3.5 Universal Modifier & Laterality Rules
 const ANY_EM_RE = /^99(2\d\d|[34]\d\d)$/;
 
 export function enforceUniversalModifiers(
   sourceNote: string,
   procedures: Rec[],
-  cptMetaMap: Record<string, { glob_days?: string | null; work_rvu?: number | null }>,
+  cptMetaMap: Record<string, { glob_days?: string | null; work_rvu?: number | null; mult_proc?: string | null }>,
   corrections: CorrectionEntry[],
   blockingIssues: string[],
 ) {
@@ -185,11 +282,33 @@ export function enforceUniversalModifiers(
     list.push({ code: mod, rationale });
     p["modifiers"] = list;
   };
+  const removeMod = (p: Rec, mod: string) => {
+    const list = Array.isArray(p["modifiers"]) ? p["modifiers"] : [];
+    p["modifiers"] = list.filter((m) => s(isRec(m) ? m["code"] : m).toUpperCase() !== mod);
+  };
 
   const emLines = procedures.filter((p) => ANY_EM_RE.test(s(p["cpt"])));
   const nonEmLines = procedures.filter((p) => !ANY_EM_RE.test(s(p["cpt"])) && s(p["cpt"]));
 
-  // 3.3 Modifier 57 (Decision for major 90-day surgery — locked once triggered)
+  // 1. Strip Modifier 51 from all excluded code families (907xx, 904xx, 963xx, 992xx, 993xx, labs, mult_proc='0')
+  for (const proc of procedures) {
+    const code = s(proc["cpt"]).toUpperCase();
+    const isExcluded =
+      MODIFIER_51_EXCLUDED_RE.test(code) || cptMetaMap[code]?.mult_proc === "0";
+    if (isExcluded && hasMod(proc, "51")) {
+      removeMod(proc, "51");
+      logCorrection(corrections, {
+        line: Number(proc["line_number"]) || 1,
+        code,
+        before: `${code}-51`,
+        after: code,
+        rule_ref: "AMA CPT / CMS PFS Modifier 51 Excluded Code Families",
+        reason: `Removed Modifier 51 from ${code} (exempt family: E/M, vaccine, administration, injection, or mult_proc=0).`,
+      });
+    }
+  }
+
+  // 2. Modifier 57 (Decision for major 90-day surgery) vs Modifier 25 (Separate E/M with minor procedure)
   const hasMajorSurgery = nonEmLines.some(
     (p) => cptMetaMap[s(p["cpt"])]?.glob_days === "090" || /^4756[23]$|^2988[0-2]$/.test(s(p["cpt"])),
   );
@@ -214,7 +333,6 @@ export function enforceUniversalModifiers(
         });
       }
     } else if (nonEmLines.length > 0 && !hasMod(em, "25") && !hasMod(em, "57")) {
-      // 3.1 Modifier 25 (E/M with same-day minor/diagnostic procedure)
       addMod(em, "25", "Significant, separately identifiable E/M service on the same day as a procedure.");
       logCorrection(corrections, {
         line: Number(em["line_number"]) || 1,
@@ -227,7 +345,7 @@ export function enforceUniversalModifiers(
     }
   }
 
-  // Never allow Mod 25 or Mod 57 on non-E/M procedure lines
+  // 3. Never allow Mod 25 or Mod 57 on non-E/M procedure lines
   for (const proc of nonEmLines) {
     const code = s(proc["cpt"]);
     const mods = Array.isArray(proc["modifiers"]) ? proc["modifiers"] : [];
@@ -247,40 +365,63 @@ export function enforceUniversalModifiers(
     }
   }
 
-  // 3.2 Modifier 51 (Multiple procedures on same session -> secondary lower-RVU procedure)
+  // 4. Modifier 51: Sort eligible surgical procedures by Work RVU descending -> primary has NO 51, secondary gets 51
   const surgicalCandidates = nonEmLines.filter((p) => {
-    const code = s(p["cpt"]);
-    // Exclude add-on codes (+), lab/pathology (8xxxx), and bilateral Mod 50 lines
-    return !code.startsWith("8") && !hasMod(p, "50") && !hasMod(p, "51") && !hasMod(p, "59");
+    const code = s(p["cpt"]).toUpperCase();
+    return (
+      !MODIFIER_51_EXCLUDED_RE.test(code) &&
+      cptMetaMap[code]?.mult_proc !== "0" &&
+      !hasMod(p, "50") &&
+      !hasMod(p, "59")
+    );
   });
 
   if (surgicalCandidates.length >= 2) {
     const ranked = [...surgicalCandidates].sort(
-      (a, b) => (cptMetaMap[s(b["cpt"])]?.work_rvu ?? 0) - (cptMetaMap[s(a["cpt"])]?.work_rvu ?? 0),
+      (a, b) => (cptMetaMap[s(b["cpt"]).toUpperCase()]?.work_rvu ?? 0) - (cptMetaMap[s(a["cpt"]).toUpperCase()]?.work_rvu ?? 0),
     );
+
+    // Highest-RVU primary procedure must NEVER have Modifier 51
+    const primaryProc = ranked[0]!;
+    const primaryCode = s(primaryProc["cpt"]).toUpperCase();
+    if (hasMod(primaryProc, "51")) {
+      removeMod(primaryProc, "51");
+      logCorrection(corrections, {
+        line: Number(primaryProc["line_number"]) || 1,
+        code: primaryCode,
+        before: `${primaryCode}-51`,
+        after: primaryCode,
+        rule_ref: "CPT Appendix A (Primary Procedure Modifier 51 Rule)",
+        reason: `Removed Modifier 51 from primary highest-RVU procedure ${primaryCode}.`,
+      });
+    }
+
+    // Secondary lower-RVU surgical procedures receive Modifier 51
     for (let i = 1; i < ranked.length; i++) {
       const sec = ranked[i]!;
-      const secCode = s(sec["cpt"]);
-      addMod(sec, "51", "Multiple procedures performed at the same session (secondary procedure).");
-      logCorrection(corrections, {
-        line: Number(sec["line_number"]) || i + 1,
-        code: `${secCode}-51`,
-        before: secCode,
-        after: `${secCode}-51`,
-        rule_ref: "CPT Appendix A (Modifier 51 Multiple Procedures)",
-        reason: `Appended Modifier 51 to secondary procedure ${secCode}.`,
-      });
+      const secCode = s(sec["cpt"]).toUpperCase();
+      if (!hasMod(sec, "51")) {
+        addMod(sec, "51", "Multiple surgical procedures performed at the same session (secondary lower-RVU procedure).");
+        logCorrection(corrections, {
+          line: Number(sec["line_number"]) || i + 1,
+          code: `${secCode}-51`,
+          before: secCode,
+          after: `${secCode}-51`,
+          rule_ref: "CPT Appendix A (Modifier 51 Multiple Procedures)",
+          reason: `Appended Modifier 51 to secondary lower-RVU procedure ${secCode}.`,
+        });
+      }
     }
   }
 
-  // 3.5 Laterality RT/LT check for paired anatomical sites
+  // 5. Laterality RT/LT check for paired anatomical sites
   for (const proc of nonEmLines) {
     const code = s(proc["cpt"]);
     if (hasMod(proc, "50") || hasMod(proc, "RT") || hasMod(proc, "LT")) continue;
     const local = `${s(proc["evidence_quote"])} ${s(proc["reasoning"])} ${s(proc["description"])}`;
     const needsLaterality =
       ARTHROCENTESIS_CODES.has(code) ||
-      /^11[46]0[0-6]$/.test(code) && /\b(arm|forearm|hand|leg|thigh|foot|shoulder|knee|ankle|wrist)\b/i.test(local);
+      (/^11[46]0[0-6]$/.test(code) && /\b(arm|forearm|hand|leg|thigh|foot|shoulder|knee|ankle|wrist)\b/i.test(local));
 
     if (needsLaterality) {
       const hasRight = /\bright\b/i.test(local);
@@ -317,12 +458,14 @@ export function enforceUniversalModifiers(
 export function runDeterministicRuleEngine(args: {
   sourceNote: string;
   procedures: Rec[];
-  cptMetaMap: Record<string, { glob_days?: string | null; work_rvu?: number | null }>;
+  diagnoses?: Rec[];
+  cptMetaMap: Record<string, { glob_days?: string | null; work_rvu?: number | null; mult_proc?: string | null }>;
   corrections: CorrectionEntry[];
   blockingIssues: string[];
 }) {
   enforceJointSizeRules(args.sourceNote, args.procedures, args.corrections);
   enforceLesionExcisionRules(args.sourceNote, args.procedures, args.corrections);
+  enforceLacerationRepairRules(args.sourceNote, args.procedures, args.corrections);
   enforceUniversalModifiers(
     args.sourceNote,
     args.procedures,
