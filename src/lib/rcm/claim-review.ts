@@ -194,7 +194,21 @@ export function checkG2211(report: Rec, payer: string | null | undefined, record
 }
 
 // ------------------------------------------------------------------ CLIA-waived tests / QW
-export const QW_REQUIRED = new Set(["83036", "82947", "85018", "87880", "87804", "86308"]);
+export const QW_REQUIRED = new Set([
+  "81002",
+  "81003",
+  "82270",
+  "82274",
+  "82947",
+  "83036",
+  "85018",
+  "86308",
+  "87426",
+  "87428",
+  "87804",
+  "87807",
+  "87880",
+]);
 
 export function checkClia(report: Rec, recordText: string): ReviewFinding[] {
   const out: ReviewFinding[] = [];
