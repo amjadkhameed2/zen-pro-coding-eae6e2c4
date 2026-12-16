@@ -11,37 +11,33 @@ export interface GroundedCptMeta {
   glob_days: string;
   mult_proc: string;
   bilat_surg: string;
+  pctc_ind: string;
+  asst_surg: string;
+  status_code: string;
 }
 
 export interface DatabaseCodingPackage {
   icd_candidates: GroundedIcdCandidate[];
   cpt_candidates: GroundedCptMeta[];
-  mue_limits: Array<{ hcpcs: string; mue_value: number; mai: string }>;
-  ncci_edits: Array<{ column_1: string; column_2: string; modifier_ind: string }>;
+  mue_limits: Array<{ code: string; max_units: number; mai: string; rationale: string }>;
+  ncci_edits: Array<{ column_1: string; column_2: string; modifier: string; rationale: string }>;
   formatted_prompt_block: string;
 }
 
 // Expands 28-character CMS PFS short abbreviations into full, human-readable AMA CPT descriptors
 export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string): string {
   const desc = rawDesc.trim();
-  const code = hcpcs.trim().toUpperCase();
-
-  // Critical care (99291-99292)
-  if (code === "99291" || /^Critical\s+care\s+first\s+hour$/i.test(desc)) {
-    return "Critical care, evaluation and management of the critically ill or critically injured patient; first 30-74 minutes";
-  }
-  if (code === "99292" || /^Critical\s+care\s+addl\s+30\s*min$/i.test(desc)) {
-    return "Critical care, evaluation and management of the critically ill or critically injured patient; each additional 30 minutes (List separately in addition to code for primary service)";
-  }
-
   if (!desc) return desc;
 
   // Repair codes (12001-12057)
-  const rprMatch = /^Rpr\s+(f\/e\/e\/n\/l\/m|s\/n\/ax\/gen\/trnk|sm\/i\s+f\/e\/e\/n\/l\/m|interm\s+s\/a\/t\/e)\s*([\d.]+-[\d.]+|over\s+[\d.]+|<=[\d.]+)\s*cm$/i.exec(desc);
+  const rprMatch =
+    /^Rpr\s+(f\/e\/e\/n\/l\/m|s\/n\/ax\/gen\/trnk|sm\/i\s+f\/e\/e\/n\/l\/m|interm\s+s\/a\/t\/e)\s*([\d.]+-[\d.]+|over\s+[\d.]+|<=[\d.]+)\s*cm$/i.exec(
+      desc,
+    );
   if (rprMatch) {
     const siteRaw = rprMatch[1]!.toLowerCase();
     const range = rprMatch[2]!.replace("-", " cm to ") + " cm";
-    const isSimple = /^120[01]/.test(code);
+    const isSimple = /^120[01]/.test(hcpcs);
     const complexity = isSimple ? "Simple repair of superficial wounds of" : "Intermediate repair of wounds of";
     const site = siteRaw.includes("f/e/e/n/l/m")
       ? "face, ears, eyelids, nose, lips and/or mucous membranes"
@@ -82,8 +78,14 @@ export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string): string
 
   // Common CMS PFS abbreviations
   return desc
-    .replace(/^Immunization admin$/i, "Immunization administration (includes percutaneous, intradermal, subcutaneous, or intramuscular injections); 1 vaccine (single or combination vaccine/toxoid)")
-    .replace(/^Tdap vaccine 7 yrs\/> im$/i, "Tetanus, diphtheria toxoids and acellular pertussis vaccine (Tdap), when administered to individuals 7 years or older, for intramuscular use")
+    .replace(
+      /^Immunization admin$/i,
+      "Immunization administration (includes percutaneous, intradermal, subcutaneous, or intramuscular injections); 1 vaccine (single or combination vaccine/toxoid)",
+    )
+    .replace(
+      /^Tdap vaccine 7 yrs\/> im$/i,
+      "Tetanus, diphtheria toxoids and acellular pertussis vaccine (Tdap), when administered to individuals 7 years or older, for intramuscular use",
+    )
     .replace(/\bo\/p\b/gi, "outpatient")
     .replace(/\bip\/obs\b/gi, "inpatient or observation")
     .replace(/\bRpr\b/g, "Repair")
@@ -108,10 +110,6 @@ function extractClinicalTokens(phrase: string): string[] {
 function expandClinicalSynonyms(phrase: string): string[][] {
   const low = phrase.toLowerCase();
   const queries: string[][] = [];
-
-  if (/\b(critical\s+care|icu)\b/.test(low)) {
-    queries.push(["critical care"]);
-  }
 
   if (/\b(laceration|wound|closure|repair|suture)\b/.test(low)) {
     const comp = /\bcomplex\b/.test(low)
@@ -151,7 +149,11 @@ function expandClinicalSynonyms(phrase: string): string[][] {
     queries.push(["excision", "malignant lesion"]);
   }
 
-  if (/\b(evaluation|management|office|urgent\s+care|new\s+patient|established\s+patient|inpatient|hospital|emergency)\b/.test(low)) {
+  if (
+    /\b(evaluation|management|office|urgent\s+care|new\s+patient|established\s+patient|inpatient|hospital|emergency)\b/.test(
+      low,
+    )
+  ) {
     if (/\b(inpatient|hospital|admit)\b/.test(low)) {
       queries.push(["initial hospital inpatient"]);
     } else if (/\bnew\s+patient\b/.test(low)) {
@@ -165,36 +167,6 @@ function expandClinicalSynonyms(phrase: string): string[][] {
   if (rawTokens.length > 0) queries.push(rawTokens);
 
   return queries;
-}
-
-/** Maps everyday clinical wording (e.g. AKI, septic shock, UTI) to official ICD-10-CM terminology. */
-function expandIcdSearchTerms(phrase: string): string[][] {
-  const low = phrase.toLowerCase();
-  const termSets: string[][] = [];
-
-  if (/\b(sepsis|septic\s+shock|severe\s+sepsis)\b/.test(low)) {
-    termSets.push(["sepsis", "unspecified organism"]);
-    termSets.push(["severe sepsis"]);
-  }
-  if (/\b(urinary\s+tract\s+infection|\buti\b|urinary\s+tract)\b/.test(low)) {
-    termSets.push(["urinary tract infection"]);
-  }
-  if (/\b(acute\s+kidney\s+injury|\baki\b|acute\s+renal\s+failure)\b/.test(low)) {
-    termSets.push(["acute kidney failure"]);
-  }
-  if (/\b(acute\s+respiratory\s+failure)\b/.test(low)) {
-    termSets.push(["acute respiratory failure"]);
-  }
-
-  const tokens = extractClinicalTokens(phrase);
-  if (tokens.length > 0) {
-    const searchTerms = [...tokens.slice(0, 2)];
-    if (/\bforehead\b/i.test(phrase)) searchTerms[0] = "other part of head";
-    if (/\blaceration\b/i.test(phrase) && !searchTerms.includes("laceration")) searchTerms.push("laceration");
-    termSets.push(searchTerms);
-  }
-
-  return termSets;
 }
 
 export async function retrieveCodingPackageFromTurso(
@@ -222,14 +194,6 @@ export async function retrieveCodingPackageFromTurso(
     else if (d && typeof d === "object") {
       const rec = d as Record<string, unknown>;
       const txt = String(rec["description"] || rec["condition"] || rec["name"] || rec["icd10_description"] || "").trim();
-      if (txt) conditionPhrases.push(txt);
-    }
-  }
-  const assessment = Array.isArray(ex["assessment"]) ? ex["assessment"] : [];
-  for (const a of assessment) {
-    if (a && typeof a === "object") {
-      const rec = a as Record<string, unknown>;
-      const txt = String(rec["problem"] || rec["evidence_quote"] || "").trim();
       if (txt) conditionPhrases.push(txt);
     }
   }
@@ -263,11 +227,10 @@ export async function retrieveCodingPackageFromTurso(
       }
     }
   }
-  if (/\bcritical\s+care\b/.test(noteLower)) {
-    procedurePhrases.push("critical care");
-  }
   procedurePhrases.push(
-    /\bnew\s+patient\b/.test(noteLower) ? "office or other outpatient visit new patient" : "office or other outpatient visit established patient",
+    /\bnew\s+patient\b/.test(noteLower)
+      ? "office or other outpatient visit new patient"
+      : "office or other outpatient visit established patient",
   );
   if (/\b(inpatient|admitted)\b/.test(noteLower)) procedurePhrases.push("initial hospital inpatient");
   if (/\b(tdap|vaccine|immunization)\b/.test(noteLower)) {
@@ -275,36 +238,44 @@ export async function retrieveCodingPackageFromTurso(
     procedurePhrases.push("tdap immunization administration");
   }
 
+  // 1. Retrieve matching billable ICD-10-CM codes from `icd10_codes` (code, is_billable, short_description, long_description)
   const icdMap = new Map<string, GroundedIcdCandidate>();
-  for (const phrase of conditionPhrases.slice(0, 14)) {
-    for (const searchTerms of expandIcdSearchTerms(phrase)) {
-      if (searchTerms.length === 0) continue;
-      const clauses = searchTerms.map(() => `LOWER(long_description) LIKE ?`).join(" AND ");
-      const args = searchTerms.map((t) => `%${t}%`);
+  for (const phrase of conditionPhrases.slice(0, 10)) {
+    const tokens = extractClinicalTokens(phrase);
+    if (tokens.length === 0) continue;
 
-      try {
-        const res = await turso.execute({
-          sql: `SELECT code, long_description FROM icd10_codes
-                WHERE ${clauses}
-                  AND is_billable = 1
-                ORDER BY code ASC LIMIT 12`,
-          args,
-        });
-        for (const row of res.rows ?? []) {
-          const code = String(row.code ?? "");
-          const desc = String(row.long_description ?? "");
-          const dLow = desc.toLowerCase();
-          if (!code || icdMap.has(code)) continue;
-          if (dLow.includes("subsequent encounter") && !noteLower.includes("subsequent")) continue;
-          if (dLow.includes("sequela") && !noteLower.includes("sequela")) continue;
-          if (dLow.includes("unspecified open wound") && noteLower.includes("laceration")) continue;
-          if (dLow.includes("with foreign body") && !noteLower.includes("foreign body")) continue;
-          icdMap.set(code, { code, description: desc });
-        }
-      } catch { /* ignore */ }
+    const searchTerms = [...tokens.slice(0, 2)];
+    if (/\bforehead\b/i.test(phrase)) searchTerms[0] = "other part of head";
+    if (/\blaceration\b/i.test(phrase) && !searchTerms.includes("laceration")) searchTerms.push("laceration");
+
+    const clauses = searchTerms.map(() => `LOWER(long_description) LIKE ?`).join(" AND ");
+    const args = searchTerms.map((t) => `%${t}%`);
+
+    try {
+      const res = await turso.execute({
+        sql: `SELECT code, long_description FROM icd10_codes
+              WHERE ${clauses}
+                AND is_billable = 1
+              ORDER BY code ASC LIMIT 12`,
+        args,
+      });
+      for (const row of res.rows ?? []) {
+        const code = String(row.code ?? "");
+        const desc = String(row.long_description ?? "");
+        const dLow = desc.toLowerCase();
+        if (!code || icdMap.has(code)) continue;
+        if (dLow.includes("subsequent encounter") && !noteLower.includes("subsequent")) continue;
+        if (dLow.includes("sequela") && !noteLower.includes("sequela")) continue;
+        if (dLow.includes("unspecified open wound") && noteLower.includes("laceration")) continue;
+        if (dLow.includes("with foreign body") && !noteLower.includes("foreign body")) continue;
+        icdMap.set(code, { code, description: desc });
+      }
+    } catch {
+      /* ignore */
     }
   }
 
+  // 2. Retrieve matching CPT/HCPCS codes from `cpt_codes` (hcpcs, mod, description, status_code, work_rvu, pctc_ind, glob_days, mult_proc, bilat_surg, asst_surg)
   const cptMap = new Map<string, GroundedCptMeta>();
   for (const phrase of procedurePhrases.slice(0, 12)) {
     const synonymGroups = expandClinicalSynonyms(phrase);
@@ -314,7 +285,8 @@ export async function retrieveCodingPackageFromTurso(
       const args = kwGroup.map((k) => `%${k}%`);
       try {
         const res = await turso.execute({
-          sql: `SELECT hcpcs, description, work_rvu, glob_days, mult_proc, bilat_surg FROM cpt_codes
+          sql: `SELECT hcpcs, description, work_rvu, glob_days, mult_proc, bilat_surg, pctc_ind, asst_surg, status_code
+                FROM cpt_codes
                 WHERE ${clauses}
                   AND (mod IS NULL OR mod = '')
                   AND (status_code IS NULL OR status_code NOT IN ('D', 'I'))
@@ -331,42 +303,51 @@ export async function retrieveCodingPackageFromTurso(
             glob_days: String(r.glob_days || ""),
             mult_proc: String(r.mult_proc || ""),
             bilat_surg: String(r.bilat_surg || ""),
+            pctc_ind: String(r.pctc_ind || ""),
+            asst_surg: String(r.asst_surg || ""),
+            status_code: String(r.status_code || ""),
           });
         }
         if ((res.rows ?? []).length > 0) break;
-      } catch { /* ignore */ }
+      } catch {
+        /* ignore */
+      }
     }
   }
 
-  const icdList = [...icdMap.values()].slice(0, 30);
+  const icdList = [...icdMap.values()].slice(0, 25);
   const cptList = [...cptMap.values()].slice(0, 25);
   const candidateCodes = cptList.map((c) => c.hcpcs);
 
-  const mueLimits: Array<{ hcpcs: string; mue_value: number; mai: string }> = [];
+  // 3. Retrieve MUE limits from `ncci_mue_limits` (code, max_units, mai, rationale)
+  const mueLimits: Array<{ code: string; max_units: number; mai: string; rationale: string }> = [];
   for (const code of candidateCodes) {
     try {
       const mRes = await turso.execute({
-        sql: `SELECT hcpcs, mue_value, mai FROM ncci_mue_limits WHERE hcpcs = ? LIMIT 1`,
+        sql: `SELECT code, max_units, mai, rationale FROM ncci_mue_limits WHERE code = ? LIMIT 1`,
         args: [code],
       });
       if ((mRes.rows ?? []).length > 0) {
         mueLimits.push({
-          hcpcs: String(mRes.rows[0].hcpcs),
-          mue_value: Number(mRes.rows[0].mue_value || 0),
+          code: String(mRes.rows[0].code),
+          max_units: Number(mRes.rows[0].max_units || 0),
           mai: String(mRes.rows[0].mai || ""),
+          rationale: String(mRes.rows[0].rationale || ""),
         });
       }
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
   }
 
-  const ncciEdits: Array<{ column_1: string; column_2: string; modifier_ind: string }> = [];
+  // 4. Retrieve NCCI PTP edits from `ncci_ptp_edits` (column_1, column_2, modifier, rationale)
+  const ncciEdits: Array<{ column_1: string; column_2: string; modifier: string; rationale: string }> = [];
   for (let i = 0; i < candidateCodes.length; i++) {
     for (let j = i + 1; j < candidateCodes.length; j++) {
       try {
         const pRes = await turso.execute({
-          sql: `SELECT column_1, column_2, modifier_ind FROM ncci_ptp_edits
+          sql: `SELECT column_1, column_2, modifier, rationale FROM ncci_ptp_edits
                 WHERE ((column_1 = ? AND column_2 = ?) OR (column_1 = ? AND column_2 = ?))
-                  AND (deletion_date IS NULL OR deletion_date = '')
                 LIMIT 1`,
           args: [candidateCodes[i], candidateCodes[j], candidateCodes[j], candidateCodes[i]],
         });
@@ -374,10 +355,13 @@ export async function retrieveCodingPackageFromTurso(
           ncciEdits.push({
             column_1: String(pRes.rows[0].column_1),
             column_2: String(pRes.rows[0].column_2),
-            modifier_ind: String(pRes.rows[0].modifier_ind),
+            modifier: String(pRes.rows[0].modifier || ""),
+            rationale: String(pRes.rows[0].rationale || ""),
           });
         }
-      } catch { /* ignore */ }
+      } catch {
+        /* ignore */
+      }
     }
   }
 
@@ -391,17 +375,23 @@ export async function retrieveCodingPackageFromTurso(
   if (cptList.length > 0) {
     lines.push("\n[VERIFIED CPT/HCPCS CODES FROM DATABASE (with Work RVU, Global Days, Mult-Proc Indicator)]:");
     for (const c of cptList) {
-      lines.push(`- ${c.hcpcs}: ${c.description} [wRVU=${c.work_rvu}, Global=${c.glob_days || "N/A"}, MultProc=${c.mult_proc || "N/A"}]`);
+      lines.push(
+        `- ${c.hcpcs}: ${c.description} [wRVU=${c.work_rvu}, Global=${c.glob_days || "N/A"}, MultProc=${c.mult_proc || "N/A"}]`,
+      );
     }
   }
   if (mueLimits.length > 0) {
     lines.push("\n[CMS MUE DAILY UNIT LIMITS FROM DATABASE]:");
-    for (const m of mueLimits) lines.push(`- ${m.hcpcs}: max ${m.mue_value} unit(s)/day (MAI=${m.mai})`);
+    for (const m of mueLimits) {
+      lines.push(`- ${m.code}: max ${m.max_units} unit(s)/day (MAI=${m.mai}${m.rationale ? `, ${m.rationale}` : ""})`);
+    }
   }
   if (ncciEdits.length > 0) {
     lines.push("\n[NCCI PTP BUNDLING EDITS FROM DATABASE]:");
     for (const e of ncciEdits) {
-      lines.push(`- Column 1 (${e.column_1}) bundles Column 2 (${e.column_2}) [Modifier Indicator=${e.modifier_ind} -> ${e.modifier_ind === "1" ? "Modifier 25/59/XE/XS/XP/XU required if distinct" : "Cannot be unbundled"}]`);
+      lines.push(
+        `- Column 1 (${e.column_1}) bundles Column 2 (${e.column_2}) [Modifier Indicator=${e.modifier} -> ${e.modifier === "1" ? "Modifier 25/59/XE/XS/XP/XU required if distinct" : "Cannot be unbundled"}]`,
+      );
     }
   }
 
@@ -418,7 +408,7 @@ export async function getGroundedIcdOptions(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   turso: any,
   sourceNote: string,
-  candidateSeeds: string[]
+  candidateSeeds: string[],
 ): Promise<GroundedIcdCandidate[]> {
   if (!turso?.execute) return [];
   const note = sourceNote.toLowerCase();
@@ -578,7 +568,8 @@ export async function resolveCptByDescriptorAndSize(
 
       let fits = false;
       if (lessMatch && args.sizeCm <= parseFloat(lessMatch[1]!)) fits = true;
-      else if (rangeMatch && args.sizeCm >= parseFloat(rangeMatch[1]!) && args.sizeCm <= parseFloat(rangeMatch[2]!)) fits = true;
+      else if (rangeMatch && args.sizeCm >= parseFloat(rangeMatch[1]!) && args.sizeCm <= parseFloat(rangeMatch[2]!))
+        fits = true;
       else if (overMatch && args.sizeCm > parseFloat(overMatch[1]!)) fits = true;
 
       if (!fits) continue;
@@ -598,27 +589,34 @@ export async function resolveCptByDescriptorAndSize(
 export async function getCptMetadataFromTurso(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   turso: any,
-  cptCodes: string[]
+  cptCodes: string[],
 ): Promise<Record<string, GroundedCptMeta>> {
   const map: Record<string, GroundedCptMeta> = {};
   if (!turso?.execute) return map;
 
   for (const code of cptCodes) {
-    const cleanCode = code.trim();
+    const cleanCode = code.trim().toUpperCase();
+    if (!cleanCode) continue;
     const res = await turso.execute({
-      sql: `SELECT hcpcs, description, work_rvu, glob_days, mult_proc, bilat_surg FROM cpt_codes WHERE hcpcs = ? AND (mod IS NULL OR mod = '') LIMIT 1`,
+      sql: `SELECT hcpcs, description, work_rvu, glob_days, mult_proc, bilat_surg, pctc_ind, asst_surg, status_code
+            FROM cpt_codes
+            WHERE hcpcs = ? AND (mod IS NULL OR mod = '')
+            LIMIT 1`,
       args: [cleanCode],
     });
 
     if ((res.rows ?? []).length > 0) {
       const r = res.rows[0];
-      map[code] = {
+      map[cleanCode] = {
         hcpcs: String(r.hcpcs ?? ""),
         description: expandCmsShortDescriptor(cleanCode, String(r.description || "")),
         work_rvu: parseFloat(String(r.work_rvu || "0")) || 0,
         glob_days: String(r.glob_days || ""),
         mult_proc: String(r.mult_proc || ""),
         bilat_surg: String(r.bilat_surg || ""),
+        pctc_ind: String(r.pctc_ind || ""),
+        asst_surg: String(r.asst_surg || ""),
+        status_code: String(r.status_code || ""),
       };
     }
   }
