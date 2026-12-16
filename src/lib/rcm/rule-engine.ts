@@ -1,3 +1,4 @@
+// src/lib/rcm/rule-engine.ts
 // Deterministic Keyword & Auto-Rule Engine (Parts 2 & 3 of General Coding Framework).
 export type CorrectionEntry = {
   line?: number;
@@ -30,7 +31,11 @@ function logCorrection(
 }
 
 // Families that NEVER take Modifier 51 per AMA CPT & CMS PFS rules
-export const MODIFIER_51_EXCLUDED_RE = /^(907\d\d|904\d\d|905\d\d|906\d\d|963\d\d|964\d\d|992\d\d|993\d\d|994\d\d|8\d{4}|G000[89]|G0010)$/;
+export const MODIFIER_51_EXCLUDED_RE =
+  /^(907\d\d|904\d\d|905\d\d|906\d\d|963\d\d|964\d\d|992\d\d|993\d\d|994\d\d|8\d{4}|G000[89]|G0010)$/;
+
+// Codes that do NOT trigger Modifier 25 on a same-day E/M (diagnostic labs, imaging, vaccine products)
+const NO_MOD25_COMPANION_RE = /^(7\d{4}|8\d{4}|9047[6-9]|90[567]\d\d)$/;
 
 // ------------------------------------------------------------------ 2.1 Joint-Size -> CPT
 const JOINT_RULES: Array<{
@@ -93,27 +98,30 @@ export function enforceJointSizeRules(
   }
 }
 
-// ------------------------------------------------------------------ 2.2 Lesion Excision Size + Pathology-Pending Rule
-const BENIGN_LESION_BANDS: Array<{ maxCm: number; code: string }> = [
-  { maxCm: 0.5, code: "11400" },
-  { maxCm: 1.0, code: "11401" },
-  { maxCm: 2.0, code: "11402" },
-  { maxCm: 3.0, code: "11403" },
-  { maxCm: 4.0, code: "11404" },
-  { maxCm: Infinity, code: "11406" },
+// ------------------------------------------------------------------ 2.2 Lesion Excision Site, Size & Pathology-Pending Rule
+const LESION_SIZE_BANDS: Array<{ maxCm: number; suffix: string }> = [
+  { maxCm: 0.5, suffix: "0" },
+  { maxCm: 1.0, suffix: "1" },
+  { maxCm: 2.0, suffix: "2" },
+  { maxCm: 3.0, suffix: "3" },
+  { maxCm: 4.0, suffix: "4" },
+  { maxCm: Infinity, suffix: "6" },
 ];
 
-const MALIGNANT_LESION_BANDS: Array<{ maxCm: number; code: string }> = [
-  { maxCm: 0.5, code: "11600" },
-  { maxCm: 1.0, code: "11601" },
-  { maxCm: 2.0, code: "11602" },
-  { maxCm: 3.0, code: "11603" },
-  { maxCm: 4.0, code: "11604" },
-  { maxCm: Infinity, code: "11606" },
-];
+const HEAD_NECK_HAND_FOOT_RE = /\b(scalp|neck|hand|hands|foot|feet|finger|toe|genital\w*)\b/i;
+const FACE_EARS_EYELID_NOSE_LIP_RE =
+  /\b(face|facial|forehead|cheek|chin|ear|ears|auricle|eyelid|nose|nasal|lip|lips|mucous\s+membrane)\b/i;
 
 const PATHOLOGY_PENDING_RE =
   /\b(specimen\s+sent\s+to\s+pathology|sent\s+for\s+pathology|awaiting\s+pathology|pathology\s+pending|pending\s+pathology|concerning\s+for\s+melanoma|rule\s+out\s+melanoma)\b/i;
+
+function resolveLesionSitePrefix(localText: string, currentCode: string): string {
+  if (FACE_EARS_EYELID_NOSE_LIP_RE.test(localText)) return "4";
+  if (HEAD_NECK_HAND_FOOT_RE.test(localText)) return "2";
+  // Preserve existing anatomical group digit (0, 2, or 4) if site words are not restated in local quote
+  const existingSiteDigit = currentCode[3];
+  return existingSiteDigit === "2" || existingSiteDigit === "4" ? existingSiteDigit : "0";
+}
 
 export function enforceLesionExcisionRules(
   sourceNote: string,
@@ -124,50 +132,56 @@ export function enforceLesionExcisionRules(
 
   for (const proc of procedures) {
     const code = s(proc["cpt"]).toUpperCase();
-    if (!/^11[46]0[0-6]$/.test(code)) continue;
+    if (!/^11[46][024][0-6]$/.test(code)) continue;
 
     const localText = `${s(proc["evidence_quote"])} ${s(proc["reasoning"])} ${s(proc["description"])}`;
-    const sizeMatch = /(\d+(?:\.\d+)?)\s*cm\b/i.exec(localText) ?? /(\d+(?:\.\d+)?)\s*cm\b/i.exec(sourceNote);
+    const sizeMatch =
+      /(\d+(?:\.\d+)?)\s*cm\b/i.exec(localText) ?? /(\d+(?:\.\d+)?)\s*cm\b/i.exec(sourceNote);
     const cm = sizeMatch ? Number.parseFloat(sizeMatch[1]!) : null;
     const isMalignantCode = code.startsWith("116");
     const forceBenign = isMalignantCode && pathologyPending;
+    const typePrefix = forceBenign || !isMalignantCode ? "114" : "116";
+    const siteDigit = resolveLesionSitePrefix(localText, code);
 
     if (cm !== null && !Number.isNaN(cm)) {
-      const table = forceBenign || !isMalignantCode ? BENIGN_LESION_BANDS : MALIGNANT_LESION_BANDS;
-      const band = table.find((b) => cm <= b.maxCm)!;
-      if (band.code !== code) {
-        proc["cpt"] = band.code;
+      const band = LESION_SIZE_BANDS.find((b) => cm <= b.maxCm)!;
+      const expected = `${typePrefix}${siteDigit}${band.suffix}`;
+      if (expected !== code) {
+        proc["cpt"] = expected;
         logCorrection(corrections, {
           line: Number(proc["line_number"]) || 1,
-          code: band.code,
+          code: expected,
           before: code,
-          after: band.code,
+          after: expected,
           rule_ref: forceBenign
             ? "CPT Excision Benign vs. Malignant (Pathology Pending Rule)"
-            : "CPT Excision Excised Diameter Size-Band Table",
+            : "CPT Excision Site & Excised Diameter Size-Band Table",
           reason: forceBenign
-            ? `Pathology is pending; converted malignant code ${code} to benign size-matched ${band.code} (${cm} cm).`
-            : `Matched excised diameter ${cm} cm to exact CPT size band ${band.code} (replaced ${code}).`,
+            ? `Pathology is pending; converted malignant code ${code} to benign size/site-matched ${expected} (${cm} cm).`
+            : `Matched excised diameter ${cm} cm and anatomical site to exact CPT code ${expected} (replaced ${code}).`,
         });
       }
     } else if (forceBenign) {
-      const benignEquivalent = code.replace(/^116/, "114");
-      proc["cpt"] = benignEquivalent;
-      logCorrection(corrections, {
-        line: Number(proc["line_number"]) || 1,
-        code: benignEquivalent,
-        before: code,
-        after: benignEquivalent,
-        rule_ref: "CPT Excision Benign vs. Malignant (Pathology Pending Rule)",
-        reason: `Pathology is pending ("specimen sent to pathology"); converted ${code} to benign ${benignEquivalent}.`,
-      });
+      const benignEquivalent = `114${siteDigit}${code[4]}`;
+      if (benignEquivalent !== code) {
+        proc["cpt"] = benignEquivalent;
+        logCorrection(corrections, {
+          line: Number(proc["line_number"]) || 1,
+          code: benignEquivalent,
+          before: code,
+          after: benignEquivalent,
+          rule_ref: "CPT Excision Benign vs. Malignant (Pathology Pending Rule)",
+          reason: `Pathology is pending ("specimen sent to pathology"); converted ${code} to benign ${benignEquivalent}.`,
+        });
+      }
     }
   }
 }
 
 // ------------------------------------------------------------------ 2.6 Laceration Repair Complexity, Site & Inclusive Length Bands
 const LACERATION_RE = /^120(0[1-7]|1[1-8]|3[1-7]|4[1-7]|5[1-7])$/;
-const FACE_SITE_RE = /\b(face|facial|forehead|eyebrow|eyelid|cheek|chin|nose|nasal|lip|ear|auricle|mucous\s+membrane)\b/i;
+const FACE_SITE_RE =
+  /\b(face|facial|forehead|eyebrow|eyelid|cheek|chin|nose|nasal|lip|ear|auricle|mucous\s+membrane)\b/i;
 
 const SIMPLE_EXTREMITY_BANDS: Array<{ maxCm: number; code: string }> = [
   { maxCm: 2.5, code: "12001" },
@@ -290,9 +304,7 @@ export function enforceUniversalModifiers(
   const emLines = procedures.filter((p) => ANY_EM_RE.test(s(p["cpt"])));
   const nonEmLines = procedures.filter((p) => !ANY_EM_RE.test(s(p["cpt"])) && s(p["cpt"]));
 
-  // 0. Global Surgical Period Return-to-OR Rule (Modifier 78 vs 79):
-  // When a surgical procedure is performed during a prior surgery's global period ("90-day global", "post-op", "days ago")
-  // and the record documents "return to OR" / "return to operating room" for a related complication, append Modifier 78.
+  // 0. Global Surgical Period Return-to-OR Rule (Modifier 78 vs 79)
   const inGlobalPeriod =
     /\b(\d{1,2}[- ]day\s+global|post[- ]op(?:erative)?|days?\s+ago\b.*\b(?:surgery|appendectomy|cholecystectomy|arthroplasty|repair|resection))\b/i.test(
       norm,
@@ -302,7 +314,6 @@ export function enforceUniversalModifiers(
     const targetSurgery = nonEmLines[0]!;
     const surgCode = s(targetSurgery["cpt"]).toUpperCase();
     if (!hasMod(targetSurgery, "78") && !hasMod(targetSurgery, "79")) {
-      // Remove any inappropriate Mod 24 / 25 / 57 on the surgical line
       for (const bad of ["24", "25", "57"]) {
         if (hasMod(targetSurgery, bad)) removeMod(targetSurgery, bad);
       }
@@ -340,12 +351,17 @@ export function enforceUniversalModifiers(
     }
   }
 
-  // 2. Modifier 57 vs Modifier 25 on E/M lines
-  const hasMajorSurgery = nonEmLines.some(
-    (p) => cptMetaMap[s(p["cpt"])]?.glob_days === "090" || /^4756[23]$|^2988[0-2]$/.test(s(p["cpt"])),
-  );
+  // 2. Modifier 57 vs Modifier 25 on E/M lines (database-driven via cptMetaMap.glob_days)
+  const hasMajorSurgery = nonEmLines.some((p) => cptMetaMap[s(p["cpt"])]?.glob_days === "090");
+  const mod25EligibleProcs = nonEmLines.filter((p) => {
+    const c = s(p["cpt"] || p["hcpcs"]).toUpperCase();
+    if (!c || NO_MOD25_COMPANION_RE.test(c)) return false;
+    const gd = cptMetaMap[c]?.glob_days || "";
+    return ["000", "010", "XXX", "ZZZ"].includes(gd) || /^(9046[01]|9047[1-4]|963\d\d|964\d\d|G000[89]|G0010)$/.test(c);
+  });
+
   const decisionForSurgery =
-    /\b(decision\s+(?:to\s+proceed|for\s+surgery)|scheduled\s+for\s+(?:tomorrow|surgery)|emergent\s+cholecystectomy|urgent\s+surgery)\b/i.test(
+    /\b(decision\s+(?:to\s+proceed|for\s+surgery)|scheduled\s+for\s+(?:tomorrow|surgery)|emergent\s+surgery|urgent\s+surgery)\b/i.test(
       norm,
     );
   const isPostOp = /\b(post[- ]op(?:erative)?\s+(?:visit|wound\s+check)|global\s+period\s+follow[- ]up)\b/i.test(norm);
@@ -364,15 +380,15 @@ export function enforceUniversalModifiers(
           reason: "Appended Modifier 57 for E/M resulting in decision for major surgery.",
         });
       }
-    } else if (nonEmLines.length > 0 && !hasMod(em, "25") && !hasMod(em, "57") && !isPostOp) {
-      addMod(em, "25", "Significant, separately identifiable E/M service on the same day as a procedure.");
+    } else if (mod25EligibleProcs.length > 0 && !hasMod(em, "25") && !hasMod(em, "57") && !isPostOp) {
+      addMod(em, "25", "Significant, separately identifiable E/M service on the same day as a minor procedure/service.");
       logCorrection(corrections, {
         line: Number(em["line_number"]) || 1,
         code: `${emCode}-25`,
         before: emCode,
         after: `${emCode}-25`,
         rule_ref: "CPT Appendix A / NCCI Ch. 1 (Modifier 25)",
-        reason: "Appended Modifier 25 to E/M billed on the same DOS as a procedure.",
+        reason: `Appended Modifier 25 to E/M billed on the same DOS as minor procedure(s) (${mod25EligibleProcs.map((p) => s(p["cpt"] || p["hcpcs"])).join(", ")}).`,
       });
     }
   }
@@ -412,7 +428,9 @@ export function enforceUniversalModifiers(
 
   if (surgicalCandidates.length >= 2) {
     const ranked = [...surgicalCandidates].sort(
-      (a, b) => (cptMetaMap[s(b["cpt"]).toUpperCase()]?.work_rvu ?? 0) - (cptMetaMap[s(a["cpt"]).toUpperCase()]?.work_rvu ?? 0),
+      (a, b) =>
+        (cptMetaMap[s(b["cpt"]).toUpperCase()]?.work_rvu ?? 0) -
+        (cptMetaMap[s(a["cpt"]).toUpperCase()]?.work_rvu ?? 0),
     );
 
     const primaryProc = ranked[0]!;
@@ -453,7 +471,7 @@ export function enforceUniversalModifiers(
     const local = `${s(proc["evidence_quote"])} ${s(proc["reasoning"])} ${s(proc["description"])}`;
     const needsLaterality =
       ARTHROCENTESIS_CODES.has(code) ||
-      (/^11[46]0[0-6]$/.test(code) && /\b(arm|forearm|hand|leg|thigh|foot|shoulder|knee|ankle|wrist)\b/i.test(local));
+      (/^11[46][024][0-6]$/.test(code) && /\b(arm|forearm|hand|leg|thigh|foot|shoulder|knee|ankle|wrist)\b/i.test(local));
 
     if (needsLaterality) {
       const hasRight = /\bright\b/i.test(local);
