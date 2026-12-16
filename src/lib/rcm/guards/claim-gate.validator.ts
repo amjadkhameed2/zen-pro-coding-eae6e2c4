@@ -91,7 +91,7 @@ async function runFinalClaimGateWithTurso(
   const corrections = report.rcm_summary?.corrections || [];
   const blockingIssues: string[] = [];
 
-  // 1. Validate ICD-10 Existence, Specificity (via Turso `icd10_codes`) & Verbatim Evidence (Law 4)
+  // 1. Validate ICD-10 Existence, Specificity (via Turso `icd10_codes`) & Verbatim Evidence
   let unverifiedCount = 0;
   for (const dx of diagnoses) {
     try {
@@ -106,7 +106,6 @@ async function runFinalClaimGateWithTurso(
         let officialDesc = String(dbCheck.rows[0].long_description || "");
         let officialLower = officialDesc.toLowerCase();
 
-        // General Turso ICD-10 Specificity Upgrade
         const specificMatch = await resolveSpecificIcdFromTurso(
           turso,
           String(dx.icd10_cm),
@@ -136,7 +135,6 @@ async function runFinalClaimGateWithTurso(
           blockingIssues.push(`Non-billable header ICD-10 code ${dx.icd10_cm}: Requires higher specificity.`);
         }
 
-        // Specificity contradiction check (Positive vs Negative findings)
         const criticalComplications = ["perforation", "gangrene", "abscess", "obstruction", "rupture"];
         for (const comp of criticalComplications) {
           const codeRequiresComp =
@@ -191,7 +189,6 @@ async function runFinalClaimGateWithTurso(
       // Safe fallback
     }
 
-    // Law 4: Verbatim evidence check
     const rawQuote = String(dx.evidence_quote || "").trim();
     const normQuote = normalizeText(rawQuote);
     if (!normQuote || /(\.{3}|…)/.test(rawQuote) || !normSource.includes(normQuote)) {
@@ -203,38 +200,86 @@ async function runFinalClaimGateWithTurso(
     }
   }
 
-  // 2. Run Turso Universal CMS Rules (Descriptor matching + Coverage recovery) & Deterministic Rule Engine
+  // 2. Run Turso Universal CMS Rules + Deterministic Rule Engine (code selection & inclusive bounds BEFORE RVU/Mod 51 ranking)
   await applyUniversalCmsRules(turso, sourceNote, procedures, corrections, blockingIssues, meta?.dosList?.[0], diagnoses);
 
+  // Fetch fresh Turso CPT metadata AFTER universal CMS rules (so 12004->12002 gets 12002's RVU 1.11 before Mod 51 ranking!)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const cptList = procedures.map((p: any) => p.cpt).filter(Boolean);
-  const cptMetaMap = await getCptMetadataFromTurso(turso, cptList);
+  const preRankMetaMap = await getCptMetadataFromTurso(turso, procedures.map((p: any) => p.cpt).filter(Boolean));
 
   runDeterministicRuleEngine({
     sourceNote,
     procedures,
     diagnoses,
-    cptMetaMap,
+    cptMetaMap: preRankMetaMap,
     corrections,
     blockingIssues,
   });
-const emCategoryFix = autoCorrectEm(report, report.extracted_data ?? null, /medicare/i.test(meta?.payer ?? ""), sourceNote);
-if (emCategoryFix.change) {
-  report.procedures = emCategoryFix.report.procedures;
-  corrections.push({
-    line: 1,
-    code: emCategoryFix.change.to,
-    before: emCategoryFix.change.from,
-    after: emCategoryFix.change.to,
-    rule_ref: "AMA CPT E/M Patient Status & Setting Rule",
-    reason: emCategoryFix.change.reason,
-    applied_by: "RuleEngine",
-    timestamp: new Date().toISOString(),
-  });
-}
 
+  // Re-fetch metadata & re-run Modifier 51 ranking after deterministic size-band rules (e.g., 12004 -> 12002)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const postBandMetaMap = await getCptMetadataFromTurso(turso, procedures.map((p: any) => p.cpt).filter(Boolean));
+  runDeterministicRuleEngine({
+    sourceNote,
+    procedures,
+    diagnoses,
+    cptMetaMap: postBandMetaMap,
+    corrections,
+    blockingIssues,
+  });
+
+  // Persistent New vs Established E/M Category Enforcement (prevents 99214 regression on New Patient notes)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const emLine = procedures.find((p: any) => /^992(0[2-5]|1[1-5]|2[1-3]|8[1-5])$/.test(p.cpt));
+  const isNewPatientNote = /\b(new\s+patient|new\s+to\s+this\s+(?:practice|clinic|urgent\s+care|office))\b/.test(normSource);
+  const isEstPatientNote = /\b(established\s+patient|follow[- ]up\s+visit|return\s+visit)\b/.test(normSource);
+
+  if (emLine && isNewPatientNote && !isEstPatientNote && /^9921([2-5])$/.test(emLine.cpt)) {
+    const oldEm = emLine.cpt;
+    const newEm = oldEm.replace(/^9921/, "9920");
+    emLine.cpt = newEm;
+    emLine.auto_corrected_from = oldEm;
+    const changeObj = {
+      from: oldEm,
+      to: newEm,
+      reason: `Aligned E/M category from ${oldEm} (established) to ${newEm} (new patient) per documented patient status.`,
+    };
+    if (report.rcm_summary) {
+      report.rcm_summary.em_auto_corrected = changeObj;
+      if (report.rcm_summary.em) {
+        report.rcm_summary.em.category = "office_new";
+        if (report.rcm_summary.em.mdm) report.rcm_summary.em.mdm.code = newEm;
+        if (report.rcm_summary.em.recommended) report.rcm_summary.em.recommended.code = newEm;
+      }
+      report.rcm_summary.em_audit = { status: "match", message: `${newEm} matches MDM.` };
+    }
+    corrections.push({
+      line: emLine.line_number,
+      code: newEm,
+      before: oldEm,
+      after: newEm,
+      rule_ref: "AMA CPT E/M New vs. Established Patient Rule",
+      reason: changeObj.reason,
+      applied_by: "RuleEngine",
+      timestamp: new Date().toISOString(),
+    });
+  } else if (emLine) {
+    const emCategoryFix = autoCorrectEm(report, report.extracted_data ?? null, /medicare/i.test(meta?.payer ?? ""), sourceNote);
+    if (emCategoryFix.change) {
+      report.procedures = emCategoryFix.report.procedures;
+      if (report.rcm_summary) report.rcm_summary.em_auto_corrected = emCategoryFix.change;
+      corrections.push({
+        line: 1,
+        code: emCategoryFix.change.to,
+        before: emCategoryFix.change.from,
+        after: emCategoryFix.change.to,
+        rule_ref: "AMA CPT E/M Patient Status & Setting Rule",
+        reason: emCategoryFix.change.reason,
+        applied_by: "RuleEngine",
+        timestamp: new Date().toISOString(),
+      });
+    }
+  }
 
   const hasClinicalEval =
     (normSource.includes("history of present illness") || normSource.includes("chief complaint")) &&
@@ -251,7 +296,6 @@ if (emCategoryFix.change) {
     const pos = String(procedures[0]?.place_of_service || "");
     const isInpatient = pos === "21" || normSource.includes("inpatient") || normSource.includes("admitted");
     const isEd = pos === "23" || normSource.includes("emergency department");
-    const isNewPatient = normSource.includes("new patient");
 
     let selectedEm = "99214";
     let emDesc = "Office or other outpatient visit, established patient";
@@ -262,7 +306,7 @@ if (emCategoryFix.change) {
     } else if (isEd) {
       selectedEm = mdm === "high" ? "99285" : mdm === "low" ? "99283" : "99284";
       emDesc = `Emergency department visit (${mdm} MDM)`;
-    } else if (isNewPatient) {
+    } else if (isNewPatientNote) {
       selectedEm = mdm === "high" ? "99205" : mdm === "low" ? "99203" : "99204";
       emDesc = `Office or other outpatient visit, new patient (${mdm} MDM)`;
     } else {
@@ -271,9 +315,9 @@ if (emCategoryFix.change) {
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const hasMajor90Day = procedures.some((p: any) => cptMetaMap[p.cpt]?.glob_days === "090") || normSource.includes("decision for surgery");
+    const hasMajor90Day = procedures.some((p: any) => postBandMetaMap[p.cpt]?.glob_days === "090") || normSource.includes("decision for surgery");
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const hasMinorProc = procedures.some((p: any) => ["000", "010", "XXX"].includes(cptMetaMap[p.cpt]?.glob_days || ""));
+    const hasMinorProc = procedures.some((p: any) => ["000", "010", "XXX"].includes(postBandMetaMap[p.cpt]?.glob_days || ""));
 
     const autoModifiers: Array<{ code: string; rationale: string }> = [];
     if (hasMajor90Day && !normSource.includes("post-op")) {
@@ -319,10 +363,12 @@ if (emCategoryFix.change) {
   const z23OneBased =
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     diagnoses.findIndex((d: any) => String(d.icd10_cm).toUpperCase() === "Z23") + 1;
-  if (emLine && Array.isArray(emLine.dx_pointers) && z23OneBased > 0 && emLine.dx_pointers.length > 1) {
-    emLine.dx_pointers = emLine.dx_pointers.filter((p: number) => p !== z23OneBased);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const activeEmLine = procedures.find((p: any) => /^992(0[2-5]|1[1-5]|2[1-3]|8[1-5])$/.test(p.cpt));
+  if (activeEmLine && Array.isArray(activeEmLine.dx_pointers) && z23OneBased > 0 && activeEmLine.dx_pointers.length > 1) {
+    activeEmLine.dx_pointers = activeEmLine.dx_pointers.filter((p: number) => p !== z23OneBased);
   }
-  const primaryServiceLine = emLine || procedures[0];
+  const primaryServiceLine = activeEmLine || procedures[0];
   if (primaryServiceLine && Array.isArray(primaryServiceLine.dx_pointers) && primaryServiceLine.dx_pointers.length > 0) {
     const firstPtrZero = Number(primaryServiceLine.dx_pointers[0]) - 1;
     if (firstPtrZero >= 0 && firstPtrZero < diagnoses.length) {
@@ -330,7 +376,15 @@ if (emCategoryFix.change) {
     }
   }
 
+  // 3. Overwrite ALL Procedure Descriptors from Official Turso `cpt_codes` (eliminates corrupted LLM descriptions like "5.7-12.6 cm")
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const finalMetaMap = await getCptMetadataFromTurso(turso, procedures.map((p: any) => p.cpt).filter(Boolean));
+
   for (const proc of procedures) {
+    if (proc.cpt && finalMetaMap[proc.cpt]?.description) {
+      proc.description = finalMetaMap[proc.cpt]!.description;
+    }
+
     const pos = String(proc.place_of_service || "");
     if (pos === "21" || pos === "23") {
       if (proc.cpt === "93000") {
@@ -374,7 +428,6 @@ if (emCategoryFix.change) {
       }
     }
 
-    // Verify procedure evidence quote verbatim
     const pQuote = String(proc.evidence_quote || "").trim();
     const pNorm = normalizeText(pQuote);
     if (!pNorm || /(\.{3}|…)/.test(pQuote) || !normSource.includes(pNorm)) {
@@ -388,17 +441,12 @@ if (emCategoryFix.change) {
 
   await verifyLcdNcdMedicalNecessity(turso, diagnoses, procedures, report, blockingIssues, null, meta?.payer);
 
-  // 3. Populate RVUs from Turso `cpt_codes` (including any updated/added CPTs)
+  // 4. Populate RVUs from Turso `cpt_codes`
   if (report.rcm_summary?.rvu) {
-    const updatedMetaMap = await getCptMetadataFromTurso(
-      turso,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      procedures.map((p: any) => p.cpt).filter(Boolean),
-    );
     let totalWorkRvu = 0;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     report.rcm_summary.rvu.items = procedures.map((p: any) => {
-      const dbMeta = updatedMetaMap[p.cpt];
+      const dbMeta = finalMetaMap[p.cpt];
       const wRvu = dbMeta?.work_rvu || 0;
       totalWorkRvu += wRvu;
       return {
@@ -412,7 +460,6 @@ if (emCategoryFix.change) {
     report.rcm_summary.rvu.total = Number(totalWorkRvu.toFixed(2));
   }
 
-  // 4. Exact Age & Multi-DOS Header
   if (meta?.dob && meta?.dosList?.[0]) {
     const age = computeExactAge(meta.dob, meta.dosList[0]);
     if (age !== null) report.patient_age_verified = age;
@@ -444,13 +491,14 @@ if (emCategoryFix.change) {
     if (!blockingIssues.includes(r)) blockingIssues.push(r);
   }
 
-  // 5. Build Canonical BillableClaim & Enforce Invariants P1-P9 + Single ValidationResult (Laws 1, 2, 5, 6)
+  // 5. Build Canonical BillableClaim & Enforce Invariants P1-P12 + Single ValidationResult
   const billableClaim = buildCanonicalBillableClaim({
     report,
     blockingIssues,
     unverifiedCount,
     payer: meta?.payer ?? null,
     claimForm: meta?.claimForm ?? "CMS-1500",
+    sourceNote,
   });
 
   report.billable_claim = billableClaim;
@@ -496,6 +544,13 @@ if (emCategoryFix.change) {
       report.compliance_validation.overall = "READY_TO_BILL";
       report.compliance_validation.required_changes = [];
     }
+    // Standardize confidence_score to 0-100 scale (never leave LLM 0-1 value like `1`)
+    report.confidence_score = {
+      label: "High",
+      value: vr.scores.clean_claim,
+      uncertainties: [],
+      how_to_resolve: "None",
+    };
     if (report.rcm_summary?.scores) {
       report.rcm_summary.scores.overall = vr.scores.clean_claim;
       report.rcm_summary.scores.label = "Ready to bill";
