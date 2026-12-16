@@ -1,5 +1,5 @@
 // src/lib/rcm/billable-claim.ts
-// Canonical BillableClaim & Coverage Invariants P1-P13 (Parts 1 & 4 of General Coding Framework).
+// Canonical BillableClaim & Coverage Invariants P1-P14 (Parts 1 & 4 of General Coding Framework).
 import { MODIFIER_51_EXCLUDED_RE } from "./rule-engine";
 
 type Rec = Record<string, unknown>;
@@ -23,6 +23,7 @@ export type BillableLine = {
   dx_pointers_zero_based: number[];
   dx_pointers_one_based: number[];
   place_of_service: string;
+  reasoning: string;
   evidence_quote: string;
   evidence_verified: boolean;
   work_rvu: number;
@@ -47,6 +48,7 @@ export type ValidationResult = {
     coding_accuracy: number;
     documentation: number;
   };
+  score_notes: string[];
   denial_risk: {
     level: "Low" | "Moderate" | "High";
     reasons: string[];
@@ -158,6 +160,7 @@ export function buildCanonicalBillableClaim(args: {
       dx_pointers_zero_based: cleanZeroPtrs,
       dx_pointers_one_based: onePtrs,
       place_of_service: s(p["place_of_service"]) || "11",
+      reasoning: s(p["reasoning"]),
       evidence_quote: s(p["evidence_quote"]),
       evidence_verified: p["evidence_verified"] !== false,
       work_rvu: Number(rvuMatch?.["rvu"] ?? 0),
@@ -265,22 +268,61 @@ export function buildCanonicalBillableClaim(args: {
     );
   }
 
+  // Fix (A) — P14: Stale code reference validator in line reasoning
+  const activeProcCodeSet = new Set(procedures.map((p) => p.code));
+  for (const line of procedures) {
+    const mentionedCodes = line.reasoning.match(/\b\d{5}\b/g) ?? [];
+    for (const found of mentionedCodes) {
+      if (found !== line.code && !activeProcCodeSet.has(found)) {
+        invariantViolations.push(
+          `P14: Line ${line.line_number} (${line.code}) reasoning contains stale CPT reference ${found}.`,
+        );
+      }
+    }
+  }
+
   const allBlockers = [...new Set([...blockingIssues, ...invariantViolations])];
   const isReady = allBlockers.length === 0 && procedures.length > 0 && diagnoses.length > 0;
 
-  const deduction =
+  // Fix (D): Unified, transparent scoring so clean_claim and coding_accuracy reflect the exact same issue set
+  const scoreNotes: string[] = [];
+  if (isReady) {
+    scoreNotes.push("All deterministic coding, NCCI, MUE, pointer, and narrative checks passed (100/100).");
+    if (corrections.length > 0) {
+      scoreNotes.push(
+        `${corrections.length} deterministic rule alignment${corrections.length === 1 ? "" : "s"} applied cleanly prior to final validation (0 penalty).`,
+      );
+    }
+  } else {
+    if (blockingIssues.length > 0) {
+      scoreNotes.push(`-${blockingIssues.length * 10} pts: ${blockingIssues.length} blocking validation issue(s).`);
+    }
+    if (invariantViolations.length > 0) {
+      scoreNotes.push(
+        `-${invariantViolations.length * 10} pts: ${invariantViolations.length} claim invariant violation(s).`,
+      );
+    }
+    if (unverifiedCount > 0) {
+      scoreNotes.push(`-${unverifiedCount * 15} pts: ${unverifiedCount} unverified evidence quote(s).`);
+    }
+    if (openQueriesCount > 0) {
+      scoreNotes.push(`-${openQueriesCount * 8} pts: ${openQueriesCount} open physician quer${openQueriesCount === 1 ? "y" : "ies"}.`);
+    }
+  }
+
+  const issueDeduction =
     unverifiedCount * 15 +
     blockingIssues.length * 10 +
     invariantViolations.length * 10 +
-    openQueriesCount * 8 +
-    (corrections.length > 0 ? 3 : 0);
-  const cleanClaimScore = isReady
-    ? Math.max(92, 100 - (corrections.length > 0 ? 3 : 0))
-    : Math.max(40, 100 - deduction);
+    openQueriesCount * 8;
+
+  const cleanClaimScore = isReady ? 100 : Math.max(40, 100 - issueDeduction);
   const codingAccuracy = isReady
     ? 100
-    : Math.max(45, 100 - (blockingIssues.length + invariantViolations.length) * 12);
-  const documentationScore = Math.max(40, 100 - unverifiedCount * 15 - openQueriesCount * 10);
+    : Math.max(40, 100 - (blockingIssues.length + invariantViolations.length) * 10);
+  const documentationScore = isReady
+    ? 100
+    : Math.max(40, 100 - unverifiedCount * 15 - openQueriesCount * 10);
 
   const denialRiskLevel: "Low" | "Moderate" | "High" =
     allBlockers.length === 0
@@ -302,6 +344,7 @@ export function buildCanonicalBillableClaim(args: {
       coding_accuracy: codingAccuracy,
       documentation: documentationScore,
     },
+    score_notes: scoreNotes,
     denial_risk: {
       level: denialRiskLevel,
       reasons: allBlockers,
