@@ -7,6 +7,22 @@ import { buildCanonicalBillableClaim } from "../billable-claim";
 import { autoCorrectEm, reviewClaim, sanitizeValidation } from "../claim-review";
 import { locateEvidence } from "../clean-claim-score";
 
+type Rec = Record<string, unknown>;
+
+const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
+const s = (v: unknown): string => (v == null ? "" : String(v).trim());
+
+const ANY_EM_CODE_RE = /^99(2(0[2-5]|1[1-5]|2[1-3]|3[1-3]|4[2-5]|5[2-5]|8[1-5])|3(0[4-9]|10))$/;
+const OFFICE_EM_CODE_RE = /^992(0[2-5]|1[1-5])$/;
+
+function safeClone<T>(value: T): T {
+  try {
+    return JSON.parse(JSON.stringify(value ?? {})) as T;
+  } catch {
+    return (isRec(value) ? { ...value } : {}) as T;
+  }
+}
+
 function normalizeText(str: string): string {
   return str.toLowerCase().replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -17,12 +33,12 @@ function cleanDeliberationReasoning(reasoning: string, finalCode: string, descri
 
   const sentences = raw
     .split(/(?<=[.!?])\s+/)
-    .map((s) => s.trim())
+    .map((line) => line.trim())
     .filter(Boolean)
     .filter(
-      (s) =>
-        !/^(while|however|wait|let'?s|here we have|although|note:|aligned from|auto-corrected from)\b/i.test(s) &&
-        !/\bsupporting\s+\d{5}\b/i.test(s),
+      (line) =>
+        !/^(while|however|wait|let'?s|here we have|although|note:|aligned from|auto-corrected from)\b/i.test(line) &&
+        !/\bsupporting\s+\d{5}\b/i.test(line),
     );
 
   if (sentences.length > 0) {
@@ -41,26 +57,48 @@ export function computeExactAge(dobIso: string, dosIso: string): number | null {
   return age;
 }
 
+/** Remaps 1-based diagnosis pointers across all procedure lines after a diagnosis at `removedZeroIdx` is deleted. */
+function remapPointersAfterDxRemoval(procedures: Rec[], removedZeroIdx: number, remainingDxCount: number): void {
+  const removedOneBased = removedZeroIdx + 1;
+  for (const proc of procedures) {
+    if (!Array.isArray(proc["dx_pointers"])) continue;
+    const remapped = (proc["dx_pointers"] as unknown[])
+      .map((ptr) => Number(ptr))
+      .filter((ptr) => Number.isInteger(ptr) && ptr !== removedOneBased)
+      .map((ptr) => (ptr > removedOneBased ? ptr - 1 : ptr))
+      .filter((ptr) => ptr >= 1 && ptr <= remainingDxCount);
+
+    proc["dx_pointers"] = remapped.length > 0 ? [...new Set(remapped)] : remainingDxCount > 0 ? [1] : [];
+  }
+}
+
 export async function runFinalClaimGate(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   turso: any,
   sourceNote: string,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   rawReport: any,
-  meta?: { dob?: string; dosList?: string[]; payer?: string | null; claimForm?: "CMS-1500" | "UB-04" },
+  meta?: {
+    dob?: string;
+    dosList?: string[];
+    payer?: string | null;
+    state?: string | null;
+    claimForm?: "CMS-1500" | "UB-04";
+    extracted?: unknown;
+  },
 ) {
   try {
-    return await runFinalClaimGateWithTurso(turso, sourceNote, rawReport, meta);
+    if (!turso || typeof turso.execute !== "function") {
+      throw new Error("Turso client is unavailable.");
+    }
+    return await runFinalClaimGateWithTurso(turso, String(sourceNote ?? ""), rawReport, meta);
   } catch (error) {
     console.error("[Final claim gate] CMS/Turso checks failed:", error);
-    const report = structuredClone(rawReport);
+    const report = safeClone(rawReport ?? {});
     const warning =
       "CMS reference database checks could not complete. Verify the Turso connection before billing.";
 
-    const recommendation =
-      report.final_recommendation && typeof report.final_recommendation === "object"
-        ? report.final_recommendation
-        : {};
+    const recommendation = isRec(report.final_recommendation) ? report.final_recommendation : {};
     report.final_recommendation = {
       ...recommendation,
       verdict: "FIX_REQUIRED",
@@ -71,7 +109,7 @@ export async function runFinalClaimGate(
       ],
       statement: warning,
     };
-    if (report.compliance_validation) {
+    if (isRec(report.compliance_validation)) {
       const requiredChanges = report.compliance_validation.required_changes;
       report.compliance_validation.overall = "FIX_REQUIRED";
       report.compliance_validation.required_changes = [
@@ -79,8 +117,8 @@ export async function runFinalClaimGate(
         warning,
       ];
     }
-    const review = report.rcm_summary?.review;
-    if (review && typeof review === "object") {
+    const review = isRec(report.rcm_summary) && isRec(report.rcm_summary.review) ? report.rcm_summary.review : null;
+    if (review) {
       review.verdict = "FIX_FIRST";
       review.reasons = [...(Array.isArray(review.reasons) ? review.reasons : []), warning];
       review.findings = [
@@ -103,59 +141,84 @@ async function runFinalClaimGateWithTurso(
   sourceNote: string,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   rawReport: any,
-  meta?: { dob?: string; dosList?: string[]; payer?: string | null; claimForm?: "CMS-1500" | "UB-04" },
+  meta?: {
+    dob?: string;
+    dosList?: string[];
+    payer?: string | null;
+    state?: string | null;
+    claimForm?: "CMS-1500" | "UB-04";
+    extracted?: unknown;
+  },
 ) {
-  const report = structuredClone(rawReport);
+  const report = safeClone(rawReport ?? {});
   const normSource = normalizeText(sourceNote);
-  const diagnoses = report.diagnoses || [];
-  const procedures = report.procedures || [];
-  const corrections = report.rcm_summary?.corrections || [];
+
+  const diagnoses: Rec[] = (Array.isArray(report.diagnoses) ? report.diagnoses : []).filter(isRec);
+  const procedures: Rec[] = (Array.isArray(report.procedures) ? report.procedures : []).filter(isRec);
+  report.diagnoses = diagnoses;
+  report.procedures = procedures;
+
+  if (!isRec(report.rcm_summary)) {
+    report.rcm_summary = {};
+  }
+  const corrections: Rec[] = Array.isArray(report.rcm_summary.corrections)
+    ? (report.rcm_summary.corrections as Rec[])
+    : [];
+  report.rcm_summary.corrections = corrections;
+
   const blockingIssues: string[] = [];
 
   // Sync any earlier `em_auto_corrected` into `corrections[]`
-  const existingEmFix = report.rcm_summary?.em_auto_corrected;
+  const existingEmFix = isRec(report.rcm_summary.em_auto_corrected) ? report.rcm_summary.em_auto_corrected : null;
   if (
     existingEmFix &&
-    existingEmFix.from &&
-    existingEmFix.to &&
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    !corrections.some((c: any) => c.before === existingEmFix.from && c.after === existingEmFix.to)
+    s(existingEmFix.from) &&
+    s(existingEmFix.to) &&
+    !corrections.some((c) => c.before === existingEmFix.from && c.after === existingEmFix.to)
   ) {
     corrections.push({
       line: 1,
-      code: existingEmFix.to,
-      before: existingEmFix.from,
-      after: existingEmFix.to,
+      code: s(existingEmFix.to),
+      before: s(existingEmFix.from),
+      after: s(existingEmFix.to),
       rule_ref: "AMA CPT E/M MDM & Patient Status Table",
-      reason: existingEmFix.reason || `Aligned from ${existingEmFix.from} to ${existingEmFix.to}.`,
+      reason: s(existingEmFix.reason) || `Aligned from ${s(existingEmFix.from)} to ${s(existingEmFix.to)}.`,
       applied_by: "RuleEngine",
       timestamp: new Date().toISOString(),
     });
   }
 
-  // 1. Validate ICD-10 Existence, Specificity (via Turso `icd10_codes`) & Verbatim Evidence
+  // 1. Validate ICD-10 Existence & Specificity against Turso `icd10_codes` + Verbatim Evidence
   let unverifiedCount = 0;
   for (const dx of diagnoses) {
+    const icdCode = s(dx.icd10_cm).toUpperCase();
+    dx.icd10_cm = icdCode;
+    if (!icdCode) {
+      blockingIssues.push("Diagnosis entry is missing an ICD-10-CM code.");
+      continue;
+    }
+
     try {
       const dbCheck = await turso.execute({
         sql: `SELECT code, is_billable, long_description FROM icd10_codes WHERE code = ? LIMIT 1`,
-        args: [dx.icd10_cm],
+        args: [icdCode],
       });
-      if (dbCheck.rows.length === 0) {
-        blockingIssues.push(`Invalid ICD-10 code ${dx.icd10_cm}: Does not exist in CMS FY2027 ICD-10-CM table.`);
+      if ((dbCheck.rows ?? []).length === 0) {
+        blockingIssues.push(`Invalid ICD-10 code ${icdCode}: Does not exist in CMS ICD-10-CM database table.`);
       } else {
-        const isBillable = Number(dbCheck.rows[0].is_billable);
-        let officialDesc = String(dbCheck.rows[0].long_description || "");
+        const row = dbCheck.rows[0];
+        const isBillable = Number(row.is_billable ?? 1);
+        let officialDesc = String(row.long_description || "");
         let officialLower = officialDesc.toLowerCase();
 
         const specificMatch = await resolveSpecificIcdFromTurso(
           turso,
-          String(dx.icd10_cm),
+          icdCode,
           officialDesc,
-          `${String(dx.evidence_quote || "")} ${String(dx.reasoning || "")}`,
+          `${s(dx.evidence_quote)} ${s(dx.reasoning)}`,
         );
         if (specificMatch) {
-          const oldCode = dx.icd10_cm;
+          const oldCode = icdCode;
           dx.icd10_cm = specificMatch.code;
           officialDesc = specificMatch.description;
           officialLower = officialDesc.toLowerCase();
@@ -164,8 +227,8 @@ async function runFinalClaimGateWithTurso(
             code: dx.icd10_cm,
             before: oldCode,
             after: dx.icd10_cm,
-            rule_ref: "ICD-10-CM Official Specificity Rule (Turso DB)",
-            reason: `Upgraded unspecified ${oldCode} to specific ${dx.icd10_cm} ("${officialDesc}") from Turso icd10_codes.`,
+            rule_ref: "ICD-10-CM Official Specificity Rule (CMS DB)",
+            reason: `Upgraded unspecified ${oldCode} to specific ${dx.icd10_cm} ("${officialDesc}") from CMS database.`,
             applied_by: "RuleEngine",
             timestamp: new Date().toISOString(),
           });
@@ -180,32 +243,38 @@ async function runFinalClaimGateWithTurso(
         const criticalComplications = ["perforation", "gangrene", "abscess", "obstruction", "rupture"];
         for (const comp of criticalComplications) {
           const codeRequiresComp =
-            officialLower.includes(comp) && !officialLower.includes(`without ${comp}`) && !officialLower.includes(`or ${comp}`);
+            officialLower.includes(comp) &&
+            !officialLower.includes(`without ${comp}`) &&
+            !officialLower.includes(`or ${comp}`);
           const noteDeniesComp =
             normSource.includes(`without ${comp}`) ||
-            (normSource.includes(`without evidence of`) && normSource.includes(comp)) ||
+            (normSource.includes("without evidence of") && normSource.includes(comp)) ||
             normSource.includes(`no ${comp}`) ||
             (normSource.includes(`or ${comp}`) && normSource.includes("without"));
 
           if (codeRequiresComp && (noteDeniesComp || !normSource.includes(comp))) {
-            const rootPrefix = String(dx.icd10_cm).slice(0, 3);
+            const rootPrefix = s(dx.icd10_cm).slice(0, 3);
             const siblings = await turso.execute({
               sql: `SELECT code, long_description FROM icd10_codes WHERE code LIKE ? AND is_billable = 1 ORDER BY code ASC`,
               args: [`${rootPrefix}%`],
             });
 
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const safeSibling = (siblings.rows ?? []).find((row: any) => {
-              const sDesc = String(row.long_description || "").toLowerCase();
+            const safeSibling = (siblings.rows ?? []).find((sib: any) => {
+              const sDesc = String(sib.long_description || "").toLowerCase();
               const hasDeniedComp = criticalComplications.some(
-                (c) => sDesc.includes(c) && !sDesc.includes(`without ${c}`) && !sDesc.includes(`or ${c}`) && !normSource.includes(c),
+                (c) =>
+                  sDesc.includes(c) &&
+                  !sDesc.includes(`without ${c}`) &&
+                  !sDesc.includes(`or ${c}`) &&
+                  !normSource.includes(c),
               );
-              const basePhrase = officialLower.split(/\bwith\b/)[0].trim();
+              const basePhrase = (officialLower.split(/\bwith\b/)[0] ?? "").trim();
               return !hasDeniedComp && basePhrase.length > 4 && sDesc.includes(basePhrase);
             });
 
             if (safeSibling) {
-              const oldCode = dx.icd10_cm;
+              const oldCode = s(dx.icd10_cm);
               dx.icd10_cm = String(safeSibling.code);
               dx.icd10_description = String(safeSibling.long_description);
               corrections.push({
@@ -228,30 +297,32 @@ async function runFinalClaimGateWithTurso(
         }
       }
     } catch {
-      // Safe fallback
+      // Safe fallback if table schema differs
     }
 
-    const rawQuote = String(dx.evidence_quote || "").trim();
+    const rawQuote = s(dx.evidence_quote);
     const normQuote = normalizeText(rawQuote);
     if (!normQuote || /(\.{3}|…)/.test(rawQuote) || !normSource.includes(normQuote)) {
       dx.evidence_verified = false;
       unverifiedCount++;
-      blockingIssues.push(`Dx ${dx.icd10_cm}: Evidence quote is altered, truncated with ellipsis, or missing from source note.`);
+      blockingIssues.push(
+        `Dx ${dx.icd10_cm}: Evidence quote is altered, truncated with ellipsis, or missing from source note.`,
+      );
     } else {
       dx.evidence_verified = true;
     }
   }
 
-  // 1b. General ICD-10-CM Section I.B.18 Integral Symptom & Unsupported Carbuncle/Abscess Pruner
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const hasDefinitiveInfection = diagnoses.some((d: any) =>
-    /^(T81\.4|A4[01]\.|J1[2-8]\.|N39\.0|K80\.0|K35\.)/i.test(String(d.icd10_cm || "")),
+  // 1b. General ICD-10-CM Section I.B.18 Integral Symptom Pruner (with pointer remapping)
+  const hasDefinitiveInfection = diagnoses.some((d) =>
+    /^(T81\.4|A4[01]\.|J1[2-8]\.|N39\.0|K80\.0|K35\.)/i.test(s(d.icd10_cm)),
   );
   for (let idx = diagnoses.length - 1; idx >= 0; idx--) {
-    const d = diagnoses[idx];
-    const code = String(d.icd10_cm || "").toUpperCase();
+    const d = diagnoses[idx]!;
+    const code = s(d.icd10_cm).toUpperCase();
     if (hasDefinitiveInfection && /^(R50\.9|R68\.83)$/.test(code)) {
       diagnoses.splice(idx, 1);
+      remapPointersAfterDxRemoval(procedures, idx, diagnoses.length);
       corrections.push({
         line: 1,
         code,
@@ -268,6 +339,7 @@ async function runFinalClaimGateWithTurso(
       !/\b(carbuncle|furuncle|cutaneous\s+abscess)\b/i.test(normSource)
     ) {
       diagnoses.splice(idx, 1);
+      remapPointersAfterDxRemoval(procedures, idx, diagnoses.length);
       corrections.push({
         line: 1,
         code,
@@ -282,10 +354,18 @@ async function runFinalClaimGateWithTurso(
   }
 
   // 2. Run Turso Universal CMS Rules & Deterministic Rule Engine
-  await applyUniversalCmsRules(turso, sourceNote, procedures, corrections, blockingIssues, meta?.dosList?.[0], diagnoses);
+  await applyUniversalCmsRules(
+    turso,
+    sourceNote,
+    procedures,
+    corrections,
+    blockingIssues,
+    meta?.dosList?.[0],
+    diagnoses,
+  );
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const preRankMetaMap = await getCptMetadataFromTurso(turso, procedures.map((p: any) => p.cpt || p.hcpcs).filter(Boolean));
+  const preRankCodes = procedures.map((p) => s(p.cpt || p.hcpcs)).filter(Boolean);
+  const preRankMetaMap = await getCptMetadataFromTurso(turso, preRankCodes);
   runDeterministicRuleEngine({
     sourceNote,
     procedures,
@@ -295,8 +375,8 @@ async function runFinalClaimGateWithTurso(
     blockingIssues,
   });
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const postBandMetaMap = await getCptMetadataFromTurso(turso, procedures.map((p: any) => p.cpt || p.hcpcs).filter(Boolean));
+  const postBandCodes = procedures.map((p) => s(p.cpt || p.hcpcs)).filter(Boolean);
+  const postBandMetaMap = await getCptMetadataFromTurso(turso, postBandCodes);
   runDeterministicRuleEngine({
     sourceNote,
     procedures,
@@ -307,13 +387,12 @@ async function runFinalClaimGateWithTurso(
   });
 
   // Persistent New vs Established E/M Category Enforcement
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const emLine = procedures.find((p: any) => /^992(0[2-5]|1[1-5]|2[1-3]|8[1-5])$/.test(p.cpt));
+  const emLine = procedures.find((p) => ANY_EM_CODE_RE.test(s(p.cpt || p.hcpcs)));
   const isNewPatientNote = /\b(new\s+patient|new\s+to\s+this\s+(?:practice|clinic|urgent\s+care|office))\b/.test(normSource);
   const isEstPatientNote = /\b(established\s+patient|follow[- ]up\s+visit|return\s+visit)\b/.test(normSource);
 
-  if (emLine && isNewPatientNote && !isEstPatientNote && /^9921([2-5])$/.test(emLine.cpt)) {
-    const oldEm = emLine.cpt;
+  if (emLine && isNewPatientNote && !isEstPatientNote && /^9921([2-5])$/.test(s(emLine.cpt))) {
+    const oldEm = s(emLine.cpt);
     const newEm = oldEm.replace(/^9921/, "9920");
     emLine.cpt = newEm;
     emLine.auto_corrected_from = oldEm;
@@ -322,17 +401,15 @@ async function runFinalClaimGateWithTurso(
       to: newEm,
       reason: `Aligned E/M category from ${oldEm} (established) to ${newEm} (new patient) per documented patient status.`,
     };
-    if (report.rcm_summary) {
-      report.rcm_summary.em_auto_corrected = changeObj;
-      if (report.rcm_summary.em) {
-        report.rcm_summary.em.category = "office_new";
-        if (report.rcm_summary.em.mdm) report.rcm_summary.em.mdm.code = newEm;
-        if (report.rcm_summary.em.recommended) report.rcm_summary.em.recommended.code = newEm;
-      }
-      report.rcm_summary.em_audit = { status: "match", message: `${newEm} matches MDM.` };
+    report.rcm_summary.em_auto_corrected = changeObj;
+    if (isRec(report.rcm_summary.em)) {
+      report.rcm_summary.em.category = "office_new";
+      if (isRec(report.rcm_summary.em.mdm)) report.rcm_summary.em.mdm.code = newEm;
+      if (isRec(report.rcm_summary.em.recommended)) report.rcm_summary.em.recommended.code = newEm;
     }
+    report.rcm_summary.em_audit = { status: "match", message: `${newEm} matches MDM.` };
     corrections.push({
-      line: emLine.line_number,
+      line: Number(emLine.line_number ?? 1),
       code: newEm,
       before: oldEm,
       after: newEm,
@@ -342,10 +419,17 @@ async function runFinalClaimGateWithTurso(
       timestamp: new Date().toISOString(),
     });
   } else if (emLine) {
-    const emCategoryFix = autoCorrectEm(report, report.extracted_data ?? null, /medicare/i.test(meta?.payer ?? ""), sourceNote);
+    const extractedPayload = meta?.extracted ?? report.extracted_data ?? null;
+    const emCategoryFix = autoCorrectEm(
+      report,
+      extractedPayload,
+      /medicare/i.test(meta?.payer ?? ""),
+      sourceNote,
+    );
     if (emCategoryFix.change) {
-      report.procedures = emCategoryFix.report.procedures;
-      if (report.rcm_summary) report.rcm_summary.em_auto_corrected = emCategoryFix.change;
+      const updatedProcs = (Array.isArray(emCategoryFix.report.procedures) ? emCategoryFix.report.procedures : []).filter(isRec);
+      procedures.splice(0, procedures.length, ...updatedProcs);
+      report.rcm_summary.em_auto_corrected = emCategoryFix.change;
       corrections.push({
         line: 1,
         code: emCategoryFix.change.to,
@@ -365,13 +449,14 @@ async function runFinalClaimGateWithTurso(
     normSource.includes("medical decision making");
 
   if (!emLine && hasClinicalEval) {
-    const mdm = normSource.includes("medical decision making: high") || normSource.includes("high complexity")
-      ? "high"
-      : normSource.includes("medical decision making: low") || normSource.includes("low complexity")
-      ? "low"
-      : "moderate";
+    const mdm =
+      normSource.includes("medical decision making: high") || normSource.includes("high complexity")
+        ? "high"
+        : normSource.includes("medical decision making: low") || normSource.includes("low complexity")
+          ? "low"
+          : "moderate";
 
-    const pos = String(procedures[0]?.place_of_service || "");
+    const pos = s(procedures[0]?.place_of_service);
     const isInpatient = pos === "21" || normSource.includes("inpatient") || normSource.includes("admitted");
     const isEd = pos === "23" || normSource.includes("emergency department");
 
@@ -392,16 +477,24 @@ async function runFinalClaimGateWithTurso(
       emDesc = `Office or other outpatient visit, established patient (${mdm} MDM)`;
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const hasMajor90Day = procedures.some((p: any) => postBandMetaMap[p.cpt]?.glob_days === "090") || normSource.includes("decision for surgery");
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const hasMinorProc = procedures.some((p: any) => ["000", "010", "XXX"].includes(postBandMetaMap[p.cpt]?.glob_days || ""));
+    const hasMajor90Day =
+      procedures.some((p) => postBandMetaMap[s(p.cpt)]?.glob_days === "090") ||
+      normSource.includes("decision for surgery");
+    const hasMinorProc = procedures.some((p) =>
+      ["000", "010", "XXX"].includes(postBandMetaMap[s(p.cpt)]?.glob_days || ""),
+    );
 
     const autoModifiers: Array<{ code: string; rationale: string }> = [];
     if (hasMajor90Day && !normSource.includes("post-op")) {
-      autoModifiers.push({ code: "57", rationale: "Decision for major surgery (90-day global) per CMS Pub 100-04, Ch 12, §40.2." });
+      autoModifiers.push({
+        code: "57",
+        rationale: "Decision for major surgery (90-day global) per CMS Pub 100-04, Ch 12, §40.2.",
+      });
     } else if (hasMinorProc) {
-      autoModifiers.push({ code: "25", rationale: "Significant, separately identifiable E/M service on same day as procedure/diagnostic." });
+      autoModifiers.push({
+        code: "25",
+        rationale: "Significant, separately identifiable E/M service on same day as procedure/diagnostic.",
+      });
     }
 
     procedures.unshift({
@@ -413,18 +506,17 @@ async function runFinalClaimGateWithTurso(
       confidence: "High",
       source_ref: "HPI / Exam / MDM",
       description: emDesc,
-      dx_pointers: [1],
+      dx_pointers: diagnoses.length > 0 ? [1] : [],
       line_number: 1,
       evidence_quote: "Medical Decision Making",
       place_of_service: isInpatient ? "21" : isEd ? "23" : "11",
     });
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    procedures.forEach((p: any, idx: number) => {
+    procedures.forEach((p, idx) => {
       p.line_number = idx + 1;
     });
 
-    const modLabel = autoModifiers.length ? `-${autoModifiers[0].code}` : "";
+    const modLabel = autoModifiers.length ? `-${autoModifiers[0]!.code}` : "";
     corrections.push({
       line: 1,
       code: `${selectedEm}${modLabel}`,
@@ -438,29 +530,41 @@ async function runFinalClaimGateWithTurso(
   }
 
   // Align primary_diagnosis_index with primary service line's first pointer & strip Z23 from E/M pointers
-  const z23OneBased =
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    diagnoses.findIndex((d: any) => String(d.icd10_cm).toUpperCase() === "Z23") + 1;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const activeEmLine = procedures.find((p: any) => /^992(0[2-5]|1[1-5]|2[1-3]|8[1-5])$/.test(p.cpt));
-  if (activeEmLine && Array.isArray(activeEmLine.dx_pointers) && z23OneBased > 0 && activeEmLine.dx_pointers.length > 1) {
-    activeEmLine.dx_pointers = activeEmLine.dx_pointers.filter((p: number) => p !== z23OneBased);
+  const z23OneBased = diagnoses.findIndex((d) => s(d.icd10_cm).toUpperCase() === "Z23") + 1;
+  const activeEmLine = procedures.find((p) => OFFICE_EM_CODE_RE.test(s(p.cpt)) || ANY_EM_CODE_RE.test(s(p.cpt)));
+  if (
+    activeEmLine &&
+    Array.isArray(activeEmLine.dx_pointers) &&
+    z23OneBased > 0 &&
+    activeEmLine.dx_pointers.length > 1
+  ) {
+    activeEmLine.dx_pointers = (activeEmLine.dx_pointers as number[]).filter((ptr) => ptr !== z23OneBased);
   }
   const primaryServiceLine = activeEmLine || procedures[0];
-  if (primaryServiceLine && Array.isArray(primaryServiceLine.dx_pointers) && primaryServiceLine.dx_pointers.length > 0) {
+  if (
+    primaryServiceLine &&
+    Array.isArray(primaryServiceLine.dx_pointers) &&
+    primaryServiceLine.dx_pointers.length > 0
+  ) {
     const firstPtrZero = Number(primaryServiceLine.dx_pointers[0]) - 1;
     if (firstPtrZero >= 0 && firstPtrZero < diagnoses.length) {
       report.primary_diagnosis_index = firstPtrZero;
     }
   }
 
-  // 3. Overwrite ALL Procedure Descriptors with Full Official CPT Descriptors, enforce CPT vs HCPCS, & strip chain-of-thought
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const finalMetaMap = await getCptMetadataFromTurso(turso, procedures.map((p: any) => p.cpt || p.hcpcs).filter(Boolean));
+  // 3. Database-First Verification of ALL Procedure Codes (Turso `cpt_codes` & `hcpcs_codes`) + Official Descriptors
+  const finalCodes = procedures.map((p) => s(p.cpt || p.hcpcs).toUpperCase()).filter(Boolean);
+  const finalMetaMap = await getCptMetadataFromTurso(turso, finalCodes);
 
   for (const proc of procedures) {
-    const rawCode = String(proc.cpt || proc.hcpcs || "").trim().toUpperCase();
-    if (/^[A-V]\d{4}$/.test(rawCode)) {
+    const rawCode = s(proc.cpt || proc.hcpcs).toUpperCase();
+    if (!rawCode) {
+      blockingIssues.push(`Line ${proc.line_number ?? "?"}: Procedure entry is missing a CPT/HCPCS code.`);
+      continue;
+    }
+
+    const isHcpcs = /^[A-V]\d{4}$/.test(rawCode);
+    if (isHcpcs) {
       proc.hcpcs = rawCode;
       proc.cpt = null;
     } else {
@@ -468,18 +572,41 @@ async function runFinalClaimGateWithTurso(
       proc.hcpcs = null;
     }
 
-    if (rawCode && finalMetaMap[rawCode]?.description) {
-      proc.description = finalMetaMap[rawCode]!.description;
+    // Verify existence & official description directly from Turso CMS database
+    if (finalMetaMap[rawCode]) {
+      if (finalMetaMap[rawCode]!.description) {
+        proc.description = finalMetaMap[rawCode]!.description;
+      }
+    } else if (isHcpcs) {
+      try {
+        const hLookup = await turso.execute({
+          sql: `SELECT hcpcs, long_description, short_description FROM hcpcs_codes WHERE hcpcs = ? LIMIT 1`,
+          args: [rawCode],
+        });
+        if ((hLookup.rows ?? []).length > 0) {
+          const hRow = hLookup.rows[0];
+          const dbDesc = String(hRow.long_description || hRow.short_description || "").trim();
+          if (dbDesc) proc.description = dbDesc;
+        } else {
+          blockingIssues.push(`Unverified HCPCS code ${rawCode}: Not found in CMS HCPCS database table.`);
+        }
+      } catch {
+        // Fallback if hcpcs_codes schema differs
+      }
+    } else {
+      blockingIssues.push(`Unverified CPT code ${rawCode}: Not found in CMS PFS database table.`);
     }
-    proc.reasoning = cleanDeliberationReasoning(proc.reasoning, rawCode, String(proc.description || ""));
 
-    const pos = String(proc.place_of_service || "");
+    proc.reasoning = cleanDeliberationReasoning(s(proc.reasoning), rawCode, s(proc.description));
+
+    const pos = s(proc.place_of_service);
     if (pos === "21" || pos === "23") {
       if (proc.cpt === "93000") {
         proc.cpt = "93010";
-        proc.description = "Electrocardiogram, routine ECG with at least 12 leads; interpretation and report only";
+        proc.description =
+          "Electrocardiogram, routine ECG with at least 12 leads; interpretation and report only";
         corrections.push({
-          line: proc.line_number,
+          line: Number(proc.line_number ?? 1),
           code: "93010",
           before: "93000",
           after: "93010",
@@ -489,52 +616,65 @@ async function runFinalClaimGateWithTurso(
           timestamp: new Date().toISOString(),
         });
       } else if (proc.cpt) {
-        const pcCheck = await turso.execute({
-          sql: `SELECT 1 FROM cpt_codes WHERE hcpcs = ? AND mod = '26' LIMIT 1`,
-          args: [proc.cpt],
-        });
-        if ((pcCheck.rows ?? []).length > 0) {
-          proc.modifiers = proc.modifiers || [];
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          if (!proc.modifiers.some((m: any) => m.code === "26")) {
-            proc.modifiers.push({
-              code: "26",
-              rationale: "Professional component only in facility setting (CMS PFS PC/TC indicator).",
-            });
-            corrections.push({
-              line: proc.line_number,
-              code: `${proc.cpt}-26`,
-              before: proc.cpt,
-              after: `${proc.cpt}-26`,
-              rule_ref: "CMS PFS POS 21/23 Professional Component (-26)",
-              reason: `Appended modifier -26 per CMS PFS PC/TC rules in facility POS ${pos}.`,
-              applied_by: "RuleEngine",
-              timestamp: new Date().toISOString(),
-            });
+        try {
+          const pcCheck = await turso.execute({
+            sql: `SELECT 1 FROM cpt_codes WHERE hcpcs = ? AND (mod = '26' OR pctc_ind = '1') LIMIT 1`,
+            args: [proc.cpt],
+          });
+          if ((pcCheck.rows ?? []).length > 0) {
+            const mods = Array.isArray(proc.modifiers) ? (proc.modifiers as Rec[]) : [];
+            proc.modifiers = mods;
+            if (!mods.some((m) => s(m.code) === "26")) {
+              mods.push({
+                code: "26",
+                rationale: "Professional component only in facility setting (CMS PFS PC/TC indicator).",
+              });
+              corrections.push({
+                line: Number(proc.line_number ?? 1),
+                code: `${proc.cpt}-26`,
+                before: s(proc.cpt),
+                after: `${proc.cpt}-26`,
+                rule_ref: "CMS PFS POS 21/23 Professional Component (-26)",
+                reason: `Appended modifier -26 per CMS PFS PC/TC rules in facility POS ${pos}.`,
+                applied_by: "RuleEngine",
+                timestamp: new Date().toISOString(),
+              });
+            }
           }
+        } catch {
+          // Safe fallback
         }
       }
     }
 
-    const pQuote = String(proc.evidence_quote || "").trim();
+    const pQuote = s(proc.evidence_quote);
     const pNorm = normalizeText(pQuote);
     if (!pNorm || /(\.{3}|…)/.test(pQuote) || !normSource.includes(pNorm)) {
       proc.evidence_verified = false;
       unverifiedCount++;
-      blockingIssues.push(`Line ${proc.line_number} (${rawCode}): Evidence quote is missing, truncated, or not verbatim.`);
+      blockingIssues.push(
+        `Line ${proc.line_number ?? "?"} (${rawCode}): Evidence quote is missing, truncated, or not verbatim.`,
+      );
     } else {
       proc.evidence_verified = true;
     }
   }
 
-  await verifyLcdNcdMedicalNecessity(turso, diagnoses, procedures, report, blockingIssues, null, meta?.payer);
+  await verifyLcdNcdMedicalNecessity(
+    turso,
+    diagnoses,
+    procedures,
+    report,
+    blockingIssues,
+    meta?.state ?? null,
+    meta?.payer,
+  );
 
   // 4. Populate RVUs from Turso `cpt_codes`
-  if (report.rcm_summary?.rvu) {
+  if (isRec(report.rcm_summary.rvu)) {
     let totalWorkRvu = 0;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    report.rcm_summary.rvu.items = procedures.map((p: any) => {
-      const c = String(p.cpt || p.hcpcs || "").trim().toUpperCase();
+    report.rcm_summary.rvu.items = procedures.map((p) => {
+      const c = s(p.cpt || p.hcpcs).toUpperCase();
       const dbMeta = finalMetaMap[c];
       const wRvu = dbMeta?.work_rvu || 0;
       totalWorkRvu += wRvu;
@@ -562,23 +702,22 @@ async function runFinalClaimGateWithTurso(
     report,
     recordText: sourceNote,
     payer: meta?.payer ?? null,
+    extracted: meta?.extracted ?? report.extracted_data ?? null,
   });
-  if (report.rcm_summary) {
-    report.rcm_summary.corrections = corrections;
-    report.rcm_summary.review = {
-      verdict: postDbReview.verdict,
-      reasons: postDbReview.reasons,
-      findings: postDbReview.findings,
-    };
-    report.rcm_summary.physician_queries = postDbReview.queries;
-    report.rcm_summary.evidence = locateEvidence(sourceNote, [
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      ...diagnoses.map((d: any) => ({ code: String(d.icd10_cm || ""), quote: String(d.evidence_quote || "") })),
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      ...procedures.map((p: any) => ({ code: String(p.cpt || p.hcpcs || ""), quote: String(p.evidence_quote || "") })),
-    ]);
-  }
-  if (report.compliance_validation) {
+
+  report.rcm_summary.corrections = corrections;
+  report.rcm_summary.review = {
+    verdict: postDbReview.verdict,
+    reasons: postDbReview.reasons,
+    findings: postDbReview.findings,
+  };
+  report.rcm_summary.physician_queries = postDbReview.queries;
+  report.rcm_summary.evidence = locateEvidence(sourceNote, [
+    ...diagnoses.map((d) => ({ code: s(d.icd10_cm), quote: s(d.evidence_quote) })),
+    ...procedures.map((p) => ({ code: s(p.cpt || p.hcpcs), quote: s(p.evidence_quote) })),
+  ]);
+
+  if (isRec(report.compliance_validation)) {
     const san = sanitizeValidation(report.compliance_validation, report, sourceNote);
     report.compliance_validation = san.validation;
   }
@@ -587,47 +726,45 @@ async function runFinalClaimGateWithTurso(
   }
 
   // Scrub stale `before` codes from `coder_summary`, `sequencing_rationale`, `scrubbing.checks`, & `rcm_summary.em.rationale`
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const activeCodeSet = new Set(procedures.map((p: any) => String(p.cpt || p.hcpcs || "").toUpperCase()));
+  const activeCodeSet = new Set(procedures.map((p) => s(p.cpt || p.hcpcs).toUpperCase()));
   const replaceStaleCodes = (text: string): string => {
     let out = text;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    for (const corr of corrections as any[]) {
-      const before = String(corr.before || "").trim();
-      const after = String(corr.after || "").trim();
+    for (const corr of corrections) {
+      const before = s(corr.before);
+      const after = s(corr.after);
       if (/^\d{5}$/.test(before) && /^\d{5}/.test(after) && !activeCodeSet.has(before)) {
         out = out.replace(new RegExp(`\\b${before}(?:-\\d{2})?\\b`, "g"), after);
       }
     }
-    if (isNewPatientNote && !isEstPatientNote && activeEmLine && /^9920[2-5]$/.test(activeEmLine.cpt)) {
+    if (isNewPatientNote && !isEstPatientNote && activeEmLine && /^9920[2-5]$/.test(s(activeEmLine.cpt))) {
       out = out.replace(/\bestablished\s+patient\b/gi, "new patient");
-    } else if (isEstPatientNote && !isNewPatientNote && activeEmLine && /^9921[2-5]$/.test(activeEmLine.cpt)) {
+    } else if (isEstPatientNote && !isNewPatientNote && activeEmLine && /^9921[2-5]$/.test(s(activeEmLine.cpt))) {
       out = out.replace(/\bnew\s+patient\b/gi, "established patient");
     }
     return out;
   };
 
   if (report.coder_summary) report.coder_summary = replaceStaleCodes(String(report.coder_summary));
-  if (report.sequencing_rationale) report.sequencing_rationale = replaceStaleCodes(String(report.sequencing_rationale));
+  if (report.sequencing_rationale) {
+    report.sequencing_rationale = replaceStaleCodes(String(report.sequencing_rationale));
+  }
 
-  if (report.rcm_summary?.em?.rationale && Array.isArray(report.rcm_summary.em.rationale)) {
+  if (isRec(report.rcm_summary.em) && Array.isArray(report.rcm_summary.em.rationale)) {
     report.rcm_summary.em.rationale = report.rcm_summary.em.rationale.map((line: unknown) =>
       replaceStaleCodes(String(line)),
     );
   }
 
-  if (report.scrubbing && Array.isArray(report.scrubbing.checks)) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    report.scrubbing.checks = report.scrubbing.checks
-      .filter((chk: any) => {
-        const detail = String(chk?.detail || "");
+  if (isRec(report.scrubbing) && Array.isArray(report.scrubbing.checks)) {
+    report.scrubbing.checks = (report.scrubbing.checks as Rec[])
+      .filter((chk) => {
+        const detail = s(chk?.detail);
         return !(/modifier\s+59\b/i.test(detail) && /not\s+required/i.test(detail));
       })
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      .map((chk: any) => ({
+      .map((chk) => ({
         ...chk,
-        detail: replaceStaleCodes(String(chk?.detail || "")),
-        fix: replaceStaleCodes(String(chk?.fix || "")),
+        detail: replaceStaleCodes(s(chk?.detail)),
+        fix: replaceStaleCodes(s(chk?.fix)),
       }));
   }
 
@@ -650,24 +787,26 @@ async function runFinalClaimGateWithTurso(
     report,
     recordText: sourceNote,
     payer: meta?.payer ?? null,
+    extracted: meta?.extracted ?? report.extracted_data ?? null,
   });
 
   const vr = billableClaim.validation_result;
-  if (report.rcm_summary?.review) {
+  if (isRec(report.rcm_summary.review)) {
     report.rcm_summary.review.findings = finalCleanReview.findings;
     report.rcm_summary.review.verdict = vr.verdict === "READY_TO_BILL" ? "READY_TO_BILL" : "FIX_FIRST";
     report.rcm_summary.review.reasons = vr.denial_risk.reasons;
   }
 
+  const baseRecommendation = isRec(report.final_recommendation) ? report.final_recommendation : {};
   if (vr.verdict === "FIX_REQUIRED") {
     report.final_recommendation = {
-      ...report.final_recommendation,
+      ...baseRecommendation,
       verdict: "FIX_REQUIRED",
       ai_verdict: "FIX_REQUIRED",
       missing_items: vr.denial_risk.reasons,
       statement: vr.banner_text,
     };
-    if (report.compliance_validation) {
+    if (isRec(report.compliance_validation)) {
       report.compliance_validation.overall = "FIX_REQUIRED";
       report.compliance_validation.required_changes = vr.denial_risk.reasons;
     }
@@ -679,7 +818,7 @@ async function runFinalClaimGateWithTurso(
       how_to_resolve: "Resolve flagged items and physician queries before claim submission.",
     };
     report.overall_confidence = label;
-    if (report.rcm_summary?.scores) {
+    if (isRec(report.rcm_summary.scores)) {
       report.rcm_summary.scores.overall = vr.scores.clean_claim;
       report.rcm_summary.scores.label = "Review required";
     }
@@ -689,13 +828,13 @@ async function runFinalClaimGateWithTurso(
     };
   } else {
     report.final_recommendation = {
-      ...report.final_recommendation,
+      ...baseRecommendation,
       verdict: "READY_TO_BILL",
       ai_verdict: "READY_TO_BILL",
       missing_items: [],
       statement: vr.banner_text,
     };
-    if (report.compliance_validation) {
+    if (isRec(report.compliance_validation)) {
       report.compliance_validation.overall = "READY_TO_BILL";
       report.compliance_validation.required_changes = [];
     }
@@ -706,7 +845,7 @@ async function runFinalClaimGateWithTurso(
       how_to_resolve: "None",
     };
     report.overall_confidence = "High";
-    if (report.rcm_summary?.scores) {
+    if (isRec(report.rcm_summary.scores)) {
       report.rcm_summary.scores.overall = vr.scores.clean_claim;
       report.rcm_summary.scores.label = "Ready to bill";
     }
