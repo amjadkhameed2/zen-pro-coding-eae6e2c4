@@ -185,12 +185,27 @@ async function runComplianceValidation(
   const needsFix = validation.overall === "FIX_REQUIRED" || validation.overall === "NOT_BILLABLE";
   if (needsFix) {
     const corrected = validation.corrected_report;
-    if (corrected && Array.isArray(corrected["procedures"])) {
+    const origProcs = Array.isArray(report["procedures"]) ? (report["procedures"] as unknown[]) : [];
+    const corrProcs =
+      corrected && Array.isArray(corrected["procedures"])
+        ? (corrected["procedures"] as Array<Record<string, unknown>>)
+        : [];
+    const isCompleteReplacement =
+      corrProcs.length >= origProcs.length &&
+      corrProcs.every(
+        (p) =>
+          typeof p["evidence_quote"] === "string" &&
+          p["evidence_quote"].trim().length > 0 &&
+          Array.isArray(p["dx_pointers"]) &&
+          p["dx_pointers"].length > 0,
+      );
+
+    if (corrected && isCompleteReplacement) {
       finalReport = corrected;
       fixed = true;
     } else if ((validation.required_changes ?? []).length > 0) {
       try {
-        finalReport = await callAIJson<Record<string, unknown>>({
+        const regenerated = await callAIJson<Record<string, unknown>>({
           model: MODEL,
           temperature: 0.1,
           messages: [
@@ -201,9 +216,13 @@ async function runComplianceValidation(
             },
           ],
         });
-        fixed = true;
+        const regenProcs = Array.isArray(regenerated["procedures"]) ? (regenerated["procedures"] as unknown[]) : [];
+        if (regenProcs.length >= origProcs.length) {
+          finalReport = regenerated;
+          fixed = true;
+        }
       } catch {
-        // Keep the original report; the validator's findings stay attached.
+        // Keep the original report; deterministic rules + Turso gate will resolve invalid codes safely.
       }
     }
   }
