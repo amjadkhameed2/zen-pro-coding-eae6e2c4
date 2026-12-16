@@ -5,12 +5,12 @@ import { applyUniversalCmsRules } from "./universal-cms-rules.guard";
 import { runDeterministicRuleEngine } from "../rule-engine";
 import { buildCanonicalBillableClaim } from "../billable-claim";
 import { autoCorrectEm, reviewClaim, sanitizeValidation } from "../claim-review";
+import { locateEvidence } from "../clean-claim-score";
 
 function normalizeText(str: string): string {
   return str.toLowerCase().replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
-/** Strips LLM chain-of-thought deliberation phrases so reasoning is 1-2 clean sentences matching the final code. */
 function cleanDeliberationReasoning(reasoning: string, finalCode: string, description: string): string {
   const raw = String(reasoning || "").trim();
   if (!raw) return description;
@@ -112,7 +112,7 @@ async function runFinalClaimGateWithTurso(
   const corrections = report.rcm_summary?.corrections || [];
   const blockingIssues: string[] = [];
 
-  // Sync any earlier `em_auto_corrected` (from coding.functions.ts) into `corrections[]` so audit trail is complete
+  // Sync any earlier `em_auto_corrected` into `corrections[]`
   const existingEmFix = report.rcm_summary?.em_auto_corrected;
   if (
     existingEmFix &&
@@ -242,7 +242,7 @@ async function runFinalClaimGateWithTurso(
     }
   }
 
-  // 2. Run Turso Universal CMS Rules (Descriptor matching, Coverage recovery, Strip unneeded Mod 59) & Deterministic Rule Engine
+  // 2. Run Turso Universal CMS Rules & Deterministic Rule Engine
   await applyUniversalCmsRules(turso, sourceNote, procedures, corrections, blockingIssues, meta?.dosList?.[0], diagnoses);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -415,7 +415,7 @@ async function runFinalClaimGateWithTurso(
     }
   }
 
-  // 3. Overwrite ALL Procedure Descriptors from Official Turso `cpt_codes`, enforce CPT vs HCPCS, & strip chain-of-thought reasoning
+  // 3. Overwrite ALL Procedure Descriptors with Full Official CPT Descriptors, enforce CPT vs HCPCS, & strip chain-of-thought
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const finalMetaMap = await getCptMetadataFromTurso(turso, procedures.map((p: any) => p.cpt || p.hcpcs).filter(Boolean));
 
@@ -518,7 +518,7 @@ async function runFinalClaimGateWithTurso(
     report.dos_covered = meta.dosList;
   }
 
-  // 5. Re-run deterministic review, scrub stale narrative/scrubbing references, & build canonical BillableClaim
+  // 5. Re-run deterministic review, rebuild evidence[], & synchronize ALL narrative fields to post-correction codes
   const postDbReview = reviewClaim({
     report,
     recordText: sourceNote,
@@ -532,6 +532,13 @@ async function runFinalClaimGateWithTurso(
       findings: postDbReview.findings,
     };
     report.rcm_summary.physician_queries = postDbReview.queries;
+    // Rebuild evidence[] so corrected codes replace old codes
+    report.rcm_summary.evidence = locateEvidence(sourceNote, [
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ...diagnoses.map((d: any) => ({ code: String(d.icd10_cm || ""), quote: String(d.evidence_quote || "") })),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ...procedures.map((p: any) => ({ code: String(p.cpt || p.hcpcs || ""), quote: String(p.evidence_quote || "") })),
+    ]);
   }
   if (report.compliance_validation) {
     const san = sanitizeValidation(report.compliance_validation, report, sourceNote);
@@ -541,31 +548,49 @@ async function runFinalClaimGateWithTurso(
     if (!blockingIssues.includes(r)) blockingIssues.push(r);
   }
 
-  // Scrub stale `before` codes from `coder_summary`, `sequencing_rationale`, and `scrubbing.checks`
+  // Scrub stale `before` codes from `coder_summary`, `sequencing_rationale`, `scrubbing.checks`, & `rcm_summary.em.rationale`
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const activeCodeSet = new Set(procedures.map((p: any) => String(p.cpt || p.hcpcs || "").toUpperCase()));
-  let summaryText = String(report.coder_summary || "");
-  let seqText = String(report.sequencing_rationale || "");
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  for (const corr of corrections as any[]) {
-    const before = String(corr.before || "").trim();
-    const after = String(corr.after || "").trim();
-    if (/^\d{5}$/.test(before) && /^\d{5}/.test(after) && !activeCodeSet.has(before)) {
-      const re = new RegExp(`\\b${before}(?:-\\d{2})?\\b`, "g");
-      summaryText = summaryText.replace(re, after);
-      seqText = seqText.replace(re, after);
+  const replaceStaleCodes = (text: string): string => {
+    let out = text;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    for (const corr of corrections as any[]) {
+      const before = String(corr.before || "").trim();
+      const after = String(corr.after || "").trim();
+      if (/^\d{5}$/.test(before) && /^\d{5}/.test(after) && !activeCodeSet.has(before)) {
+        out = out.replace(new RegExp(`\\b${before}(?:-\\d{2})?\\b`, "g"), after);
+      }
     }
+    if (isNewPatientNote && !isEstPatientNote && activeEmLine && /^9920[2-5]$/.test(activeEmLine.cpt)) {
+      out = out.replace(/\bestablished\s+patient\b/gi, "new patient");
+    } else if (isEstPatientNote && !isNewPatientNote && activeEmLine && /^9921[2-5]$/.test(activeEmLine.cpt)) {
+      out = out.replace(/\bnew\s+patient\b/gi, "established patient");
+    }
+    return out;
+  };
+
+  if (report.coder_summary) report.coder_summary = replaceStaleCodes(String(report.coder_summary));
+  if (report.sequencing_rationale) report.sequencing_rationale = replaceStaleCodes(String(report.sequencing_rationale));
+
+  if (report.rcm_summary?.em?.rationale && Array.isArray(report.rcm_summary.em.rationale)) {
+    report.rcm_summary.em.rationale = report.rcm_summary.em.rationale.map((line: unknown) =>
+      replaceStaleCodes(String(line)),
+    );
   }
-  if (summaryText) report.coder_summary = summaryText;
-  if (seqText) report.sequencing_rationale = seqText;
 
   if (report.scrubbing && Array.isArray(report.scrubbing.checks)) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    report.scrubbing.checks = report.scrubbing.checks.filter((chk: any) => {
-      const detail = String(chk?.detail || "");
-      const staleMod59 = /modifier\s+59\b/i.test(detail) && /not\s+required/i.test(detail);
-      return !staleMod59;
-    });
+    report.scrubbing.checks = report.scrubbing.checks
+      .filter((chk: any) => {
+        const detail = String(chk?.detail || "");
+        return !(/modifier\s+59\b/i.test(detail) && /not\s+required/i.test(detail));
+      })
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .map((chk: any) => ({
+        ...chk,
+        detail: replaceStaleCodes(String(chk?.detail || "")),
+        fix: replaceStaleCodes(String(chk?.fix || "")),
+      }));
   }
 
   // Build Canonical BillableClaim (auto-resolves P5 rejected overlaps & validates P1-P12)
@@ -583,7 +608,6 @@ async function runFinalClaimGateWithTurso(
   report.primary_diagnosis_index = billableClaim.primary_diagnosis_index_zero_based;
 
   const vr = billableClaim.validation_result;
-  // Unify rcm_summary.review.verdict with single ValidationResult
   if (report.rcm_summary?.review) {
     report.rcm_summary.review.verdict = vr.verdict === "READY_TO_BILL" ? "READY_TO_BILL" : "FIX_FIRST";
     report.rcm_summary.review.reasons = vr.denial_risk.reasons;
