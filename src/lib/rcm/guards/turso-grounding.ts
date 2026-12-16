@@ -25,7 +25,7 @@ export interface DatabaseCodingPackage {
 }
 
 // Expands 28-character CMS PFS short abbreviations into full, human-readable AMA CPT descriptors
-export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string): string {
+export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string, omitTime = true): string {
   const desc = rawDesc.trim();
   if (!desc) return desc;
 
@@ -59,13 +59,15 @@ export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string): string
     return "Debridement, bone (includes epidermis, dermis, subcutaneous tissue, muscle and/or fascia, if performed); first 20 sq cm or less";
   }
 
-  // Office/outpatient E/M (99202-99215)
+  // Office/outpatient E/M (99202-99215) — proper article ("an established" vs "a new") and omit time unless time-based
   const emMatch = /^Office\s+o\/p\s+(new|est)\s+(sf|low|mod|hi)\s+(\d+)\s*min$/i.exec(desc);
   if (emMatch) {
-    const status = emMatch[1]!.toLowerCase() === "new" ? "new patient" : "established patient";
+    const isNew = emMatch[1]!.toLowerCase() === "new";
+    const statusPhrase = isNew ? "a new patient" : "an established patient";
     const levelMap: Record<string, string> = { sf: "straightforward", low: "low", mod: "moderate", hi: "high" };
     const level = levelMap[emMatch[2]!.toLowerCase()] ?? emMatch[2]!;
-    return `Office or other outpatient visit for the evaluation and management of a ${status}, which requires a medically appropriate history and/or examination and ${level} level of medical decision making (${emMatch[3]} minutes)`;
+    const timeSuffix = omitTime ? "" : ` (${emMatch[3]} minutes)`;
+    return `Office or other outpatient visit for the evaluation and management of ${statusPhrase}, which requires a medically appropriate history and/or examination and ${level} level of medical decision making${timeSuffix}`;
   }
 
   // Hospital inpatient E/M (99221-99223)
@@ -73,10 +75,11 @@ export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string): string
   if (hospMatch) {
     const levelMap: Record<string, string> = { "sf/low": "straightforward or low", mod: "moderate", hi: "high" };
     const level = levelMap[hospMatch[1]!.toLowerCase()] ?? hospMatch[1]!;
-    return `Initial hospital inpatient or observation care, per day, for the evaluation and management of a patient, which requires a medically appropriate history and/or examination and ${level} level of medical decision making (${hospMatch[2]} minutes)`;
+    const timeSuffix = omitTime ? "" : ` (${hospMatch[2]} minutes)`;
+    return `Initial hospital inpatient or observation care, per day, for the evaluation and management of a patient, which requires a medically appropriate history and/or examination and ${level} level of medical decision making${timeSuffix}`;
   }
 
-  // Common CMS PFS abbreviations
+  // Common CMS PFS abbreviations + grammar fix
   return desc
     .replace(
       /^Immunization admin$/i,
@@ -86,6 +89,7 @@ export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string): string
       /^Tdap vaccine 7 yrs\/> im$/i,
       "Tetanus, diphtheria toxoids and acellular pertussis vaccine (Tdap), when administered to individuals 7 years or older, for intramuscular use",
     )
+    .replace(/\ba\s+established\b/gi, "an established")
     .replace(/\bo\/p\b/gi, "outpatient")
     .replace(/\bip\/obs\b/gi, "inpatient or observation")
     .replace(/\bRpr\b/g, "Repair")
@@ -97,6 +101,7 @@ const STOP_WORDS = new Set([
   "the", "and", "for", "with", "without", "initial", "encounter", "patient", "visit",
   "performed", "required", "administered", "left", "right", "acute", "chronic", "other",
   "unspecified", "due", "from", "into", "after", "history", "status", "post", "plan",
+  "controlled", "uncontrolled", "stable", "suboptimally", "management",
 ]);
 
 function extractClinicalTokens(phrase: string): string[] {
@@ -193,7 +198,19 @@ export async function retrieveCodingPackageFromTurso(
     if (typeof d === "string") conditionPhrases.push(d);
     else if (d && typeof d === "object") {
       const rec = d as Record<string, unknown>;
-      const txt = String(rec["description"] || rec["condition"] || rec["name"] || rec["icd10_description"] || "").trim();
+      const txt = String(
+        rec["description"] || rec["condition"] || rec["name"] || rec["icd10_description"] || "",
+      ).trim();
+      if (txt) conditionPhrases.push(txt);
+    }
+  }
+  const rawAssessment = Array.isArray(ex["assessment"]) ? ex["assessment"] : [];
+  for (const a of rawAssessment) {
+    if (a && typeof a === "object") {
+      const rec = a as Record<string, unknown>;
+      const action = String(rec["coding_action"] || "");
+      if (action === "do_not_code" || action === "code_symptoms_instead") continue;
+      const txt = String(rec["problem"] || rec["description"] || "").trim();
       if (txt) conditionPhrases.push(txt);
     }
   }
@@ -238,13 +255,16 @@ export async function retrieveCodingPackageFromTurso(
     procedurePhrases.push("tdap immunization administration");
   }
 
-  // 1. Retrieve matching billable ICD-10-CM codes from `icd10_codes` (code, is_billable, short_description, long_description)
+  // 1. Retrieve matching billable ICD-10-CM codes from `icd10_codes`
+  // Prioritize base/uncomplicated codes (%.9, 3-char codes like I10, and concise descriptions) so E11.9 & I10 are NEVER truncated by LIMIT!
   const icdMap = new Map<string, GroundedIcdCandidate>();
-  for (const phrase of conditionPhrases.slice(0, 10)) {
+  const uniquePhrases = [...new Set(conditionPhrases.map((p) => p.trim()).filter(Boolean))];
+
+  for (const phrase of uniquePhrases.slice(0, 15)) {
     const tokens = extractClinicalTokens(phrase);
     if (tokens.length === 0) continue;
 
-    const searchTerms = [...tokens.slice(0, 2)];
+    const searchTerms = [...tokens.slice(0, 3)];
     if (/\bforehead\b/i.test(phrase)) searchTerms[0] = "other part of head";
     if (/\blaceration\b/i.test(phrase) && !searchTerms.includes("laceration")) searchTerms.push("laceration");
 
@@ -256,7 +276,17 @@ export async function retrieveCodingPackageFromTurso(
         sql: `SELECT code, long_description FROM icd10_codes
               WHERE ${clauses}
                 AND is_billable = 1
-              ORDER BY code ASC LIMIT 12`,
+              ORDER BY
+                CASE
+                  WHEN LENGTH(code) = 3 THEN 0
+                  WHEN code LIKE '%.9' THEN 1
+                  WHEN LOWER(long_description) LIKE '%without complications%' THEN 2
+                  WHEN LOWER(long_description) LIKE '%unspecified%' THEN 3
+                  ELSE 4
+                END ASC,
+                LENGTH(long_description) ASC,
+                code ASC
+              LIMIT 15`,
         args,
       });
       for (const row of res.rows ?? []) {
@@ -275,7 +305,7 @@ export async function retrieveCodingPackageFromTurso(
     }
   }
 
-  // 2. Retrieve matching CPT/HCPCS codes from `cpt_codes` (hcpcs, mod, description, status_code, work_rvu, pctc_ind, glob_days, mult_proc, bilat_surg, asst_surg)
+  // 2. Retrieve matching CPT/HCPCS codes from `cpt_codes`
   const cptMap = new Map<string, GroundedCptMeta>();
   for (const phrase of procedurePhrases.slice(0, 12)) {
     const synonymGroups = expandClinicalSynonyms(phrase);
@@ -315,7 +345,7 @@ export async function retrieveCodingPackageFromTurso(
     }
   }
 
-  const icdList = [...icdMap.values()].slice(0, 25);
+  const icdList = [...icdMap.values()].slice(0, 40);
   const cptList = [...cptMap.values()].slice(0, 25);
   const candidateCodes = cptList.map((c) => c.hcpcs);
 
@@ -366,7 +396,7 @@ export async function retrieveCodingPackageFromTurso(
   }
 
   const lines: string[] = [
-    "=== TURSO CMS DATABASE CANDIDATES (DO NOT GUESS CODES — SELECT ONLY FROM THIS VERIFIED DATABASE DATA) ===",
+    "=== TURSO CMS DATABASE CANDIDATES (SELECT VERIFIED CODES FROM THIS DATABASE; CODE ALL ACTIVE DOCUMENTED CONDITIONS PER ICD-10-CM GUIDELINE I.C.21.a) ===",
   ];
   if (icdList.length > 0) {
     lines.push("\n[VERIFIED BILLABLE ICD-10-CM CODES FROM DATABASE]:");
