@@ -1,4 +1,6 @@
-// Canonical BillableClaim & Coverage Invariants P1-P9 (Parts 1 & 4 of General Coding Framework).
+// Canonical BillableClaim & Coverage Invariants P1-P13 (Parts 1 & 4 of General Coding Framework).
+import { MODIFIER_51_EXCLUDED_RE } from "./rule-engine";
+
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
 const s = (v: unknown) => (v == null ? "" : String(v).trim());
@@ -71,6 +73,7 @@ export function buildCanonicalBillableClaim(args: {
   unverifiedCount: number;
   payer?: string | null;
   claimForm?: "CMS-1500" | "UB-04";
+  sourceNote?: string;
 }): BillableClaim {
   const { report, blockingIssues, unverifiedCount } = args;
   const rawDx = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
@@ -210,20 +213,47 @@ export function buildCanonicalBillableClaim(args: {
     invariantViolations.push(`P9: ${openQueriesCount} open physician quer${openQueriesCount === 1 ? "y requires" : "ies require"} review.`);
   }
 
+  // P10: Coding accuracy check — New patient note cannot bill established E/M (99212-99215)
+  const noteLower = (args.sourceNote ?? "").toLowerCase();
+  if (/\bnew\s+patient\b/.test(noteLower) && procedures.some((p) => /^9921[2-5]$/.test(p.code))) {
+    invariantViolations.push("P10: Established-patient E/M (99212–99215) billed on a documented New Patient encounter.");
+  }
+
+  // P11: Coding accuracy check — Modifier 51 cannot appear on excluded families or highest-RVU primary surgery
+  const eligibleSurgeries = procedures.filter((p) => !MODIFIER_51_EXCLUDED_RE.test(p.code) && p.work_rvu > 0);
+  const highestSurgicalRvu = eligibleSurgeries.reduce((max, p) => Math.max(max, p.work_rvu), 0);
+  for (const line of procedures) {
+    if (line.modifiers.includes("51")) {
+      if (MODIFIER_51_EXCLUDED_RE.test(line.code)) {
+        invariantViolations.push(`P11: Modifier 51 erroneously applied to excluded code family ${line.code}.`);
+      } else if (eligibleSurgeries.length >= 2 && line.work_rvu === highestSurgicalRvu) {
+        invariantViolations.push(`P11: Modifier 51 erroneously applied to primary highest-RVU procedure ${line.code}.`);
+      }
+    }
+  }
+
+  // P12: Coding accuracy check — CPT descriptor must not be empty or corrupted
+  for (const line of procedures) {
+    if (!line.description || line.description.length < 10) {
+      invariantViolations.push(`P12: Procedure ${line.code} is missing an official CMS CPT descriptor.`);
+    }
+  }
+
   const allBlockers = [...new Set([...blockingIssues, ...invariantViolations])];
   const isReady = allBlockers.length === 0 && procedures.length > 0 && diagnoses.length > 0;
 
   const deduction =
     unverifiedCount * 15 +
     blockingIssues.length * 10 +
+    invariantViolations.length * 10 +
     openQueriesCount * 8 +
     (corrections.length > 0 ? 3 : 0);
   const cleanClaimScore = isReady ? Math.max(92, 100 - (corrections.length > 0 ? 3 : 0)) : Math.max(40, 100 - deduction);
-  const codingAccuracy = isReady ? 100 : Math.max(45, 100 - blockingIssues.length * 12);
+  const codingAccuracy = isReady ? 100 : Math.max(45, 100 - (blockingIssues.length + invariantViolations.length) * 12);
   const documentationScore = Math.max(40, 100 - unverifiedCount * 15 - openQueriesCount * 10);
 
   const denialRiskLevel: "Low" | "Moderate" | "High" =
-    allBlockers.length === 0 ? "Low" : blockingIssues.length > 0 || unverifiedCount > 0 ? "High" : "Moderate";
+    allBlockers.length === 0 ? "Low" : blockingIssues.length > 0 || invariantViolations.length > 0 || unverifiedCount > 0 ? "High" : "Moderate";
 
   const validationResult: ValidationResult = {
     overall_status: isReady ? "READY_TO_BILL" : "FIX_REQUIRED",
