@@ -1,4 +1,8 @@
 // src/lib/rcm/guards/claim-gate.validator.ts
+import {
+  classifyClinicalContextDetailed,
+  resolveCodingSetting,
+} from "../../clinical-context";
 import { verifyLcdNcdMedicalNecessity } from "./lcd-ncd-coverage.guard";
 import { getCptMetadataFromTurso, resolveSpecificIcdFromTurso } from "./turso-grounding";
 import { applyUniversalCmsRules } from "./universal-cms-rules.guard";
@@ -186,6 +190,41 @@ async function runFinalClaimGateWithTurso(
       applied_by: "RuleEngine",
       timestamp: new Date().toISOString(),
     });
+  }
+
+  // 0. General Clinical Context Gate (NegEx / ConText: remove negated/planned Dx & flag outpatient uncertain Dx)
+  const defaultPos = s(procedures[0]?.place_of_service) || "11";
+  const codingSetting = resolveCodingSetting({
+    placeOfService: defaultPos,
+    claimType: meta?.claimForm === "UB-04" ? "facility" : "professional",
+  });
+
+  for (let idx = diagnoses.length - 1; idx >= 0; idx--) {
+    const dx = diagnoses[idx]!;
+    const icdCode = s(dx.icd10_cm).toUpperCase();
+    const quote = s(dx.evidence_quote);
+    const problemLabel = s(dx.problem || dx.condition || dx.icd10_description);
+    if (!quote || !problemLabel) continue;
+
+    const ctx = classifyClinicalContextDetailed(problemLabel, quote, { setting: codingSetting });
+    if (ctx.coding_action === "do_not_code") {
+      diagnoses.splice(idx, 1);
+      remapPointersAfterDxRemoval(procedures, idx, diagnoses.length);
+      corrections.push({
+        line: 1,
+        code: icdCode || problemLabel,
+        before: icdCode || problemLabel,
+        after: "(removed non-codable diagnosis)",
+        rule_ref: "ICD-10-CM Official Guidelines Sec. I.B / Clinical Context Gate",
+        reason: `Removed "${problemLabel}" (${icdCode}): ${ctx.rationale}`,
+        applied_by: "RuleEngine",
+        timestamp: new Date().toISOString(),
+      });
+    } else if (ctx.coding_action === "code_symptoms_instead" && icdCode && !icdCode.startsWith("R")) {
+      blockingIssues.push(
+        `Outpatient Uncertain Diagnosis (${icdCode} - ${problemLabel}): ${ctx.rationale}`,
+      );
+    }
   }
 
   // 1. Validate ICD-10 Existence & Specificity against Turso `icd10_codes` + Verbatim Evidence
@@ -429,6 +468,9 @@ async function runFinalClaimGateWithTurso(
     if (emCategoryFix.change) {
       const updatedProcs = (Array.isArray(emCategoryFix.report.procedures) ? emCategoryFix.report.procedures : []).filter(isRec);
       procedures.splice(0, procedures.length, ...updatedProcs);
+      procedures.forEach((p, idx) => {
+        p.line_number = idx + 1;
+      });
       report.rcm_summary.em_auto_corrected = emCategoryFix.change;
       corrections.push({
         line: 1,
@@ -573,6 +615,7 @@ async function runFinalClaimGateWithTurso(
     }
 
     // Verify existence & official description directly from Turso CMS database
+    // Schema: hcpcs_codes(code, long_description, short_description, coverage_code, effective_date, termination_date)
     if (finalMetaMap[rawCode]) {
       if (finalMetaMap[rawCode]!.description) {
         proc.description = finalMetaMap[rawCode]!.description;
@@ -580,7 +623,7 @@ async function runFinalClaimGateWithTurso(
     } else if (isHcpcs) {
       try {
         const hLookup = await turso.execute({
-          sql: `SELECT hcpcs, long_description, short_description FROM hcpcs_codes WHERE hcpcs = ? LIMIT 1`,
+          sql: `SELECT code, long_description, short_description FROM hcpcs_codes WHERE code = ? LIMIT 1`,
           args: [rawCode],
         });
         if ((hLookup.rows ?? []).length > 0) {
