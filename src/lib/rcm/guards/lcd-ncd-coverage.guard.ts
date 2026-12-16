@@ -1,5 +1,30 @@
 // src/lib/rcm/guards/lcd-ncd-coverage.guard.ts
 
+const ANY_EM_CODE_RE = /^99(2(0[2-5]|1[1-5]|2[1-3]|3[1-3]|4[2-5]|5[2-5]|8[1-5])|3(0[4-9]|10)|4\d{2})$/;
+
+function normalizeIsoDate(raw: string): string {
+  const s = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  return s;
+}
+
+/** Expands ICD-10 codes into both dotted ("E11.9") and undotted ("E119") variants for CMS table matching. */
+function expandIcdVariants(codes: string[]): string[] {
+  const out = new Set<string>();
+  for (const raw of codes) {
+    const clean = raw.trim().toUpperCase();
+    if (!clean) continue;
+    out.add(clean);
+    const noDot = clean.replace(/\./g, "");
+    out.add(noDot);
+    if (noDot.length > 3) {
+      out.add(`${noDot.slice(0, 3)}.${noDot.slice(3)}`);
+    }
+  }
+  return [...out];
+}
+
 export async function verifyLcdNcdMedicalNecessity(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   turso: any,
@@ -11,7 +36,8 @@ export async function verifyLcdNcdMedicalNecessity(
   report: any,
   blockingIssues: string[],
   stateAbbrev?: string | null,
-  payer?: string | null
+  payer?: string | null,
+  dosIso?: string | null,
 ) {
   const resolvedPayer =
     payer ??
@@ -39,52 +65,76 @@ export async function verifyLcdNcdMedicalNecessity(
     return; // Table not loaded yet
   }
 
+  const dosNormalized = normalizeIsoDate(
+    dosIso ||
+      (Array.isArray(report?.dos_covered) ? String(report.dos_covered[0] || "") : "") ||
+      new Date().toISOString().slice(0, 10),
+  );
+
   let checkedLines = 0;
   let passedLines = 0;
   const lcdFlags: string[] = [];
 
   for (const proc of procedures) {
     const code = String(proc.cpt || proc.hcpcs || "").trim().toUpperCase();
-    // Skip E/M visits (99202-99292) as LCD articles govern diagnostic/therapeutic procedures & drugs
-    if (!code || /^992\d{2}$/.test(code)) continue;
+    // Skip E/M visits as LCD articles govern diagnostic/therapeutic procedures, labs, imaging & drugs
+    if (!code || ANY_EM_CODE_RE.test(code)) continue;
 
-    // 1. Find all approved CMS Articles governing this CPT/HCPCS (filtered by State/MAC if provided)
+    // 1. Find all active CMS Articles governing this CPT/HCPCS on DOS (filtered by State/MAC if available)
     const cleanState = String(stateAbbrev || "").trim().toUpperCase();
-    const articleQuery =
-      cleanState.length === 2
-        ? {
-            sql: `SELECT DISTINCT a.article_id, a.article_version, a.title
-                  FROM cms_article a
-                  JOIN cms_article_hcpc h ON h.article_id = a.article_id AND h.article_version = a.article_version
-                  JOIN cms_article_contractor ac ON ac.article_id = a.article_id AND ac.article_version = a.article_version
-                  JOIN cms_contractor_state cs ON cs.contractor_id = ac.contractor_id
-                  JOIN cms_state s ON s.state_id = cs.state_id
-                  WHERE h.code = ? AND s.abbrev = ? AND a.status = 'A'`,
-            args: [code, cleanState],
-          }
-        : {
-            sql: `SELECT DISTINCT a.article_id, a.article_version, a.title
-                  FROM cms_article a
-                  JOIN cms_article_hcpc h ON h.article_id = a.article_id AND h.article_version = a.article_version
-                  WHERE h.code = ? AND a.status = 'A'`,
-            args: [code],
-          };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let articles: any[] = [];
 
-    const artRes = await turso.execute(articleQuery);
-    const articles = artRes.rows ?? [];
+    if (cleanState.length === 2) {
+      try {
+        const stateArtRes = await turso.execute({
+          sql: `SELECT DISTINCT a.article_id, a.article_version, a.title
+                FROM cms_article a
+                JOIN cms_article_hcpc h ON h.article_id = a.article_id AND h.article_version = a.article_version
+                JOIN cms_article_contractor ac ON ac.article_id = a.article_id AND ac.article_version = a.article_version
+                JOIN cms_contractor_state cs ON cs.contractor_id = ac.contractor_id
+                JOIN cms_state s ON s.state_id = cs.state_id
+                WHERE h.code = ?
+                  AND s.abbrev = ?
+                  AND a.status = 'A'
+                  AND (a.end_date IS NULL OR a.end_date = '' OR a.end_date >= ?)
+                  AND (a.retire_date IS NULL OR a.retire_date = '' OR a.retire_date >= ?)`,
+          args: [code, cleanState, dosNormalized, dosNormalized],
+        });
+        articles = stateArtRes.rows ?? [];
+      } catch {
+        articles = [];
+      }
+    }
+
+    // Fallback to all active CMS articles for this code if state lookup returned none
+    if (articles.length === 0) {
+      const globalArtRes = await turso.execute({
+        sql: `SELECT DISTINCT a.article_id, a.article_version, a.title
+              FROM cms_article a
+              JOIN cms_article_hcpc h ON h.article_id = a.article_id AND h.article_version = a.article_version
+              WHERE h.code = ?
+                AND a.status = 'A'
+                AND (a.end_date IS NULL OR a.end_date = '' OR a.end_date >= ?)
+                AND (a.retire_date IS NULL OR a.retire_date = '' OR a.retire_date >= ?)`,
+        args: [code, dosNormalized, dosNormalized],
+      });
+      articles = globalArtRes.rows ?? [];
+    }
+
     if (articles.length === 0) continue; // No restrictive LCD article governs this code
 
-    // Check if these articles actually define ICD-10 coverage lists (some articles are coding-only)
-    const artIds = articles.map((r: any) => Number(r.article_id));
-    const idPlaceholders = artIds.map(() => "?").join(", ");
+    // Pin exact (article_id, article_version) pairs so older versions never pollute results
+    const pairClauses = articles.map(() => `(article_id = ? AND article_version = ?)`).join(" OR ");
+    const pairArgs = articles.flatMap((r) => [Number(r.article_id), Number(r.article_version)]);
 
     const hasIcdListsRes = await turso.execute({
-      sql: `SELECT COUNT(*) AS n FROM cms_article_icd_cov WHERE article_id IN (${idPlaceholders})`,
-      args: artIds,
+      sql: `SELECT COUNT(*) AS n FROM cms_article_icd_cov WHERE ${pairClauses}`,
+      args: pairArgs,
     });
     const hasNonCovListsRes = await turso.execute({
-      sql: `SELECT COUNT(*) AS n FROM cms_article_icd_nc WHERE article_id IN (${idPlaceholders})`,
-      args: artIds,
+      sql: `SELECT COUNT(*) AS n FROM cms_article_icd_nc WHERE ${pairClauses}`,
+      args: pairArgs,
     });
 
     const totalCovRows = Number(hasIcdListsRes.rows?.[0]?.n ?? 0);
@@ -98,17 +148,22 @@ export async function verifyLcdNcdMedicalNecessity(
       .filter(Boolean);
 
     if (pointedIcds.length === 0) continue;
-    const icdPlaceholders = pointedIcds.map(() => "?").join(", ");
+
+    const icdVariants = expandIcdVariants(pointedIcds);
+    const icdPlaceholders = icdVariants.map(() => "?").join(", ");
+    const joinedPairClauses = articles
+      .map(() => `(nc_or_cov.article_id = ? AND nc_or_cov.article_version = ?)`)
+      .join(" OR ");
 
     // 2. Check Explicit NON-COVERED List First (`cms_article_icd_nc`)
     if (totalNonCovRows > 0) {
       const ncRes = await turso.execute({
-        sql: `SELECT a.article_id, a.title, nc.icd10
-              FROM cms_article_icd_nc nc
-              JOIN cms_article a ON a.article_id = nc.article_id AND a.article_version = nc.article_version
-              WHERE nc.article_id IN (${idPlaceholders}) AND nc.icd10 IN (${icdPlaceholders})
+        sql: `SELECT a.article_id, a.title, nc_or_cov.icd10
+              FROM cms_article_icd_nc nc_or_cov
+              JOIN cms_article a ON a.article_id = nc_or_cov.article_id AND a.article_version = nc_or_cov.article_version
+              WHERE (${joinedPairClauses}) AND nc_or_cov.icd10 IN (${icdPlaceholders})
               LIMIT 1`,
-        args: [...artIds, ...pointedIcds],
+        args: [...pairArgs, ...icdVariants],
       });
       if ((ncRes.rows ?? []).length > 0) {
         const row = ncRes.rows[0];
@@ -122,12 +177,12 @@ export async function verifyLcdNcdMedicalNecessity(
     // 3. Check COVERED List (`cms_article_icd_cov`)
     if (totalCovRows > 0) {
       const covRes = await turso.execute({
-        sql: `SELECT a.article_id, a.title, cov.icd10
-              FROM cms_article_icd_cov cov
-              JOIN cms_article a ON a.article_id = cov.article_id AND a.article_version = cov.article_version
-              WHERE cov.article_id IN (${idPlaceholders}) AND cov.icd10 IN (${icdPlaceholders})
+        sql: `SELECT a.article_id, a.title, nc_or_cov.icd10
+              FROM cms_article_icd_cov nc_or_cov
+              JOIN cms_article a ON a.article_id = nc_or_cov.article_id AND a.article_version = nc_or_cov.article_version
+              WHERE (${joinedPairClauses}) AND nc_or_cov.icd10 IN (${icdPlaceholders})
               LIMIT 1`,
-        args: [...artIds, ...pointedIcds],
+        args: [...pairArgs, ...icdVariants],
       });
       if ((covRes.rows ?? []).length > 0) {
         passedLines++;
