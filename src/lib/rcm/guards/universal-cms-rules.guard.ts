@@ -6,11 +6,77 @@ const FACE_ANATOMY_RE =
 const VACCINE_PRODUCT_RE = /^90(47[6-9]|[567]\d\d)$/;
 const VACCINE_ADMIN_RE = /^(9046[01]|9047[1-4]|G000[89]|G0010)$/;
 
+const VACCINE_KEYWORD_MAP: Array<{ pattern: RegExp; required: string[]; excluded?: string[] }> = [
+  {
+    pattern: /\btdap\b|tetanus.{0,20}diphtheria.{0,20}acellular\s+pertussis/i,
+    required: ["tetanus", "diphtheria", "acellular pertussis"],
+    excluded: ["inactivated poliovirus", "hepatitis", "haemophilus"],
+  },
+  {
+    pattern: /\btd\b|tetanus.{0,20}diphtheria\s+toxoid/i,
+    required: ["tetanus", "diphtheria toxoids"],
+    excluded: ["pertussis"],
+  },
+  {
+    pattern: /\b(influenza|flu\s+shot|flu\s+vaccine)\b/i,
+    required: ["influenza virus vaccine"],
+    excluded: ["pandemic"],
+  },
+  {
+    pattern: /\b(pneumococcal|prevnar|pneumovax)\b/i,
+    required: ["pneumococcal"],
+  },
+  {
+    pattern: /\b(shingrix|zoster|shingles)\b/i,
+    required: ["zoster"],
+  },
+  {
+    pattern: /\bhepatitis\s*b\b|\bhep\s*b\b/i,
+    required: ["hepatitis b vaccine"],
+    excluded: ["hepatitis a"],
+  },
+  {
+    pattern: /\bhepatitis\s*a\b|\bhep\s*a\b/i,
+    required: ["hepatitis a vaccine"],
+    excluded: ["hepatitis b"],
+  },
+  {
+    pattern: /\bmmr\b|measles.{0,20}mumps.{0,20}rubella/i,
+    required: ["measles", "mumps", "rubella"],
+    excluded: ["varicella"],
+  },
+];
+
 function normalizeIsoDate(raw: string): string {
   const s = raw.trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
   if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
   return s;
+}
+
+/** Extracts and sums all wound lengths (in cm) on matching anatomical lines per AMA CPT Integumentary summation rules. */
+function extractSummedWoundCm(sourceNote: string, siteWords: string[], fallbackText = ""): number | null {
+  const matchingLines = sourceNote
+    .split(/\r?\n/)
+    .filter((l) => siteWords.some((w) => l.toLowerCase().includes(w)) && /(\d+(?:\.\d+)?)\s*cm\b/i.test(l));
+
+  if (matchingLines.length > 0) {
+    let total = 0;
+    let count = 0;
+    for (const line of matchingLines) {
+      for (const m of line.matchAll(/(\d+(?:\.\d+)?)\s*cm\b/gi)) {
+        const val = Number.parseFloat(m[1]!);
+        if (!Number.isNaN(val) && val > 0) {
+          total += val;
+          count++;
+        }
+      }
+    }
+    if (count > 0) return Number(total.toFixed(2));
+  }
+
+  const fbMatch = /(\d+(?:\.\d+)?)\s*cm\b/i.exec(fallbackText);
+  return fbMatch ? Number.parseFloat(fbMatch[1]!) : null;
 }
 
 export async function applyUniversalCmsRules(
@@ -141,7 +207,9 @@ export async function applyUniversalCmsRules(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     diagnoses.some((d: any) => String(d.icd10_cm || "").toUpperCase().startsWith("Z23")) &&
     /\b(administered|given|injected)\b/.test(normSource) &&
-    /\b(tdap|vaccine|vaccination|immuni[sz]|flu|pneumococcal|shingrix|hepatitis)\b/.test(normSource)
+    /\b(tdap|vaccine|vaccination|immuni[sz]|flu|pneumococcal|prevnar|pneumovax|shingrix|zoster|hepatitis|mmr)\b/.test(
+      normSource,
+    )
   ) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const z23Idx = diagnoses.findIndex((d: any) => String(d.icd10_cm || "").toUpperCase().startsWith("Z23"));
@@ -150,17 +218,18 @@ export async function applyUniversalCmsRules(
       .split(/\r?\n/)
       .find(
         (l) =>
-          /\b(tdap|vaccine|vaccination|immuni[sz]|flu|pneumococcal|shingrix|hepatitis)\b/i.test(l) &&
-          /\b(administered|given|injected|im|intramuscular)\b/i.test(l),
+          /\b(tdap|vaccine|vaccination|immuni[sz]|flu|pneumococcal|prevnar|pneumovax|shingrix|zoster|hepatitis|mmr)\b/i.test(
+            l,
+          ) && /\b(administered|given|injected|im|intramuscular)\b/i.test(l),
       );
-    const isTdap = /\btdap\b|acellular\s+pertussis/.test(normSource);
     const ageMatch = /\b(\d{1,3})[- ]year[- ]old\b/i.exec(sourceNote);
     const age = ageMatch ? Number(ageMatch[1]) : 18;
 
-    const vacCpt = isTdap
+    const matchedSpec = VACCINE_KEYWORD_MAP.find((v) => v.pattern.test(normSource));
+    const vacCpt = matchedSpec
       ? await resolveCptByDescriptorAndSize(turso, {
-          requiredKeywords: ["tetanus", "diphtheria", "acellular pertussis"],
-          excludedKeywords: ["inactivated poliovirus", "hepatitis", "haemophilus"],
+          requiredKeywords: matchedSpec.required,
+          excludedKeywords: matchedSpec.excluded ?? [],
         })
       : null;
 
@@ -274,8 +343,7 @@ export async function applyUniversalCmsRules(
           .split(/\r?\n/)
           .find((l) => siteWords.some((w) => l.toLowerCase().includes(w)) && /(\d+(?:\.\d+)?)\s*cm\b/i.test(l));
 
-      const sizeMatch = matchingNoteLine ? /(\d+(?:\.\d+)?)\s*cm\b/i.exec(matchingNoteLine) : null;
-      const sizeCm = sizeMatch ? parseFloat(sizeMatch[1]!) : null;
+      const sizeCm = extractSummedWoundCm(sourceNote, siteWords, matchingNoteLine ?? dxQuote);
       const isSimple =
         /\bsimple\b/i.test(matchingNoteLine ?? normSource) &&
         !/\b(deep\s+layer|fascia|muscle\s+closure|subcutaneous\s+sutures)\b/.test(normSource);
@@ -430,15 +498,17 @@ export async function applyUniversalCmsRules(
 
           const quoteLower = String(proc.evidence_quote || "").toLowerCase();
 
-          // 2a. General Wound Repair Descriptor & Size-Range Verification
+          // 2a. General Wound Repair Descriptor & Size-Range Verification (with AMA CPT length summation)
           if (/\brepair\b/.test(officialDesc) && /\bwounds?\b/.test(officialDesc)) {
             const isSimpleDoc =
               /\bsimple\b/.test(quoteLower) ||
               (/\bsimple\s+repair\b/.test(normSource) &&
                 !/\b(deep\s+layer|fascia|muscle\s+closure|subcutaneous\s+sutures)\b/.test(normSource));
             const isFaceSite = FACE_ANATOMY_RE.test(quoteLower);
-            const sizeMatch = /(\d+(?:\.\d+)?)\s*cm\b/.exec(quoteLower);
-            const sizeCm = sizeMatch ? parseFloat(sizeMatch[1]!) : null;
+            const siteWords = isFaceSite
+              ? ["forehead", "face", "eyebrow", "eyelid", "cheek", "chin", "nose", "lip", "ear"]
+              : ["forearm", "arm", "hand", "finger", "leg", "thigh", "foot", "toe", "scalp", "neck", "trunk"];
+            const sizeCm = extractSummedWoundCm(sourceNote, siteWords, quoteLower);
 
             const complexityKw = isSimpleDoc
               ? "simple repair"
@@ -469,25 +539,25 @@ export async function applyUniversalCmsRules(
             }
           }
 
-          // 2b. General Vaccine Product Descriptor Verification
+          // 2b. General Vaccine Product Descriptor Verification (all major vaccines via Turso cpt_codes)
           if (officialDesc.includes("toxoids") || officialDesc.includes("vaccine")) {
-            const mentionsTdap = /\btdap\b|acellular\s+pertussis/.test(normSource);
-            if (mentionsTdap && !officialDesc.includes("acellular pertussis")) {
-              const tdapMatch = await resolveCptByDescriptorAndSize(turso, {
-                requiredKeywords: ["tetanus", "diphtheria", "acellular pertussis"],
-                excludedKeywords: ["inactivated poliovirus", "hepatitis", "haemophilus"],
+            const matchedSpec = VACCINE_KEYWORD_MAP.find((v) => v.pattern.test(normSource));
+            if (matchedSpec) {
+              const vacMatch = await resolveCptByDescriptorAndSize(turso, {
+                requiredKeywords: matchedSpec.required,
+                excludedKeywords: matchedSpec.excluded ?? [],
               });
-              if (tdapMatch && tdapMatch.hcpcs !== proc.cpt) {
+              if (vacMatch && vacMatch.hcpcs !== proc.cpt) {
                 const oldCpt = proc.cpt;
-                proc.cpt = tdapMatch.hcpcs;
-                proc.description = tdapMatch.description;
+                proc.cpt = vacMatch.hcpcs;
+                proc.description = vacMatch.description;
                 corrections.push({
                   line: proc.line_number,
                   code: proc.cpt,
                   before: oldCpt,
                   after: proc.cpt,
                   rule_ref: "CMS CPT Vaccine Product Descriptor Match",
-                  reason: `Matched documented Tdap ("acellular pertussis") in Turso cpt_codes: replaced ${oldCpt} with ${proc.cpt}.`,
+                  reason: `Matched documented vaccine (${matchedSpec.required.join(", ")}) in Turso cpt_codes: replaced ${oldCpt} with ${proc.cpt}.`,
                   applied_by: "RuleEngine",
                   timestamp: new Date().toISOString(),
                 });
