@@ -1,3 +1,4 @@
+// src/lib/rcm/billable-claim.ts
 // Canonical BillableClaim & Coverage Invariants P1-P13 (Parts 1 & 4 of General Coding Framework).
 import { MODIFIER_51_EXCLUDED_RE } from "./rule-engine";
 
@@ -80,12 +81,13 @@ export function buildCanonicalBillableClaim(args: {
   const rawProcs = (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec);
   const rawRejected = (Array.isArray(report["rejected_codes"]) ? report["rejected_codes"] : []).filter(isRec);
 
-  const corrections = Array.isArray(report["rcm_summary"] && (report["rcm_summary"] as Rec)["corrections"])
-    ? ((report["rcm_summary"] as Rec)["corrections"] as unknown[])
-    : [];
-  const queries = Array.isArray(report["rcm_summary"] && (report["rcm_summary"] as Rec)["queries"])
-    ? ((report["rcm_summary"] as Rec)["queries"] as unknown[])
-    : [];
+  const rcm = isRec(report["rcm_summary"]) ? (report["rcm_summary"] as Rec) : null;
+  const corrections = Array.isArray(rcm?.["corrections"]) ? (rcm!["corrections"] as unknown[]) : [];
+  const queries = Array.isArray(rcm?.["physician_queries"])
+    ? (rcm!["physician_queries"] as unknown[])
+    : Array.isArray(rcm?.["queries"])
+      ? (rcm!["queries"] as unknown[])
+      : [];
 
   const invariantViolations: string[] = [];
 
@@ -108,10 +110,8 @@ export function buildCanonicalBillableClaim(args: {
   });
 
   const rvuItems =
-    isRec(report["rcm_summary"]) &&
-    isRec((report["rcm_summary"] as Rec)["rvu"]) &&
-    Array.isArray(((report["rcm_summary"] as Rec)["rvu"] as Rec)["items"])
-      ? (((report["rcm_summary"] as Rec)["rvu"] as Rec)["items"] as Rec[])
+    rcm && isRec(rcm["rvu"]) && Array.isArray((rcm["rvu"] as Rec)["items"])
+      ? ((rcm["rvu"] as Rec)["items"] as Rec[])
       : [];
 
   const procedures: BillableLine[] = rawProcs.map((p, idx) => {
@@ -171,16 +171,9 @@ export function buildCanonicalBillableClaim(args: {
     }
     for (const dx of diagnoses) {
       if (!pointedZero.has(dx.index_zero_based)) {
-        const targetLine = procedures[0]!;
-        if (targetLine.dx_pointers_zero_based.length < 4) {
-          targetLine.dx_pointers_zero_based.push(dx.index_zero_based);
-          targetLine.dx_pointers_one_based.push(dx.index_one_based);
-          rawProcs[0]!["dx_pointers"] = targetLine.dx_pointers_one_based;
-        } else {
-          invariantViolations.push(
-            `P4: Diagnosis ${dx.icd10_cm} (#${dx.index_one_based}) is not linked to any procedure line.`,
-          );
-        }
+        invariantViolations.push(
+          `P4: Diagnosis ${dx.icd10_cm} (#${dx.index_one_based}) is not linked to any procedure line.`,
+        );
       }
     }
   }
@@ -222,13 +215,17 @@ export function buildCanonicalBillableClaim(args: {
     invariantViolations.push(`P8: ${unverifiedCount} code(s) have unverified or non-verbatim evidence.`);
   }
   if (openQueriesCount > 0) {
-    invariantViolations.push(`P9: ${openQueriesCount} open physician quer${openQueriesCount === 1 ? "y requires" : "ies require"} review.`);
+    invariantViolations.push(
+      `P9: ${openQueriesCount} open physician quer${openQueriesCount === 1 ? "y requires" : "ies require"} review.`,
+    );
   }
 
   // P10: New patient note cannot bill established E/M (99212-99215)
   const noteLower = (args.sourceNote ?? "").toLowerCase();
   if (/\bnew\s+patient\b/.test(noteLower) && procedures.some((p) => /^9921[2-5]$/.test(p.code))) {
-    invariantViolations.push("P10: Established-patient E/M (99212–99215) billed on a documented New Patient encounter.");
+    invariantViolations.push(
+      "P10: Established-patient E/M (99212–99215) billed on a documented New Patient encounter.",
+    );
   }
 
   // P11: Modifier 51 cannot appear on excluded families or highest-RVU primary surgery
@@ -239,7 +236,9 @@ export function buildCanonicalBillableClaim(args: {
       if (MODIFIER_51_EXCLUDED_RE.test(line.code)) {
         invariantViolations.push(`P11: Modifier 51 erroneously applied to excluded code family ${line.code}.`);
       } else if (eligibleSurgeries.length >= 2 && line.work_rvu === highestSurgicalRvu) {
-        invariantViolations.push(`P11: Modifier 51 erroneously applied to primary highest-RVU procedure ${line.code}.`);
+        invariantViolations.push(
+          `P11: Modifier 51 erroneously applied to primary highest-RVU procedure ${line.code}.`,
+        );
       }
     }
   }
@@ -255,8 +254,15 @@ export function buildCanonicalBillableClaim(args: {
   const inGlobalReturnToOr =
     /\b(\d{1,2}[- ]day\s+global|post[- ]op(?:erative)?)\b/.test(noteLower) &&
     /\breturn(?:ed|ing)?\s+to\s+(?:the\s+)?(?:operating\s+room|or)\b/.test(noteLower);
-  if (inGlobalReturnToOr && procedures.some((p) => !/^99\d{3}$/.test(p.code) && !p.modifiers.includes("78") && !p.modifiers.includes("79"))) {
-    invariantViolations.push("P13: Return to operating room during global postoperative period requires Modifier 78 or 79.");
+  if (
+    inGlobalReturnToOr &&
+    procedures.some(
+      (p) => !/^99\d{3}$/.test(p.code) && !p.modifiers.includes("78") && !p.modifiers.includes("79"),
+    )
+  ) {
+    invariantViolations.push(
+      "P13: Return to operating room during global postoperative period requires Modifier 78 or 79.",
+    );
   }
 
   const allBlockers = [...new Set([...blockingIssues, ...invariantViolations])];
@@ -268,12 +274,20 @@ export function buildCanonicalBillableClaim(args: {
     invariantViolations.length * 10 +
     openQueriesCount * 8 +
     (corrections.length > 0 ? 3 : 0);
-  const cleanClaimScore = isReady ? Math.max(92, 100 - (corrections.length > 0 ? 3 : 0)) : Math.max(40, 100 - deduction);
-  const codingAccuracy = isReady ? 100 : Math.max(45, 100 - (blockingIssues.length + invariantViolations.length) * 12);
+  const cleanClaimScore = isReady
+    ? Math.max(92, 100 - (corrections.length > 0 ? 3 : 0))
+    : Math.max(40, 100 - deduction);
+  const codingAccuracy = isReady
+    ? 100
+    : Math.max(45, 100 - (blockingIssues.length + invariantViolations.length) * 12);
   const documentationScore = Math.max(40, 100 - unverifiedCount * 15 - openQueriesCount * 10);
 
   const denialRiskLevel: "Low" | "Moderate" | "High" =
-    allBlockers.length === 0 ? "Low" : blockingIssues.length > 0 || invariantViolations.length > 0 || unverifiedCount > 0 ? "High" : "Moderate";
+    allBlockers.length === 0
+      ? "Low"
+      : blockingIssues.length > 0 || invariantViolations.length > 0 || unverifiedCount > 0
+        ? "High"
+        : "Moderate";
 
   const validationResult: ValidationResult = {
     overall_status: isReady ? "READY_TO_BILL" : "FIX_REQUIRED",
