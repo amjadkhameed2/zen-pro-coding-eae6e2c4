@@ -16,7 +16,6 @@ import { getTurso } from "./turso.server";
 import { getGroundedIcdOptions, retrieveCodingPackageFromTurso } from "./rcm/guards/turso-grounding";
 import { runFinalClaimGate } from "./rcm/guards/claim-gate.validator";
 
-
 const MODEL = "k-exaone";
 
 type ComplianceValidation = {
@@ -218,7 +217,6 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     z.object({ caseId: z.string().uuid(), sendFullText: z.boolean().optional() }).parse(d),
   )
   .handler(async ({ data, context }) => {
-    // 1. Load OCR text from all completed documents for this case.
     const { data: docs, error: docsErr } = await context.supabase
       .from("case_documents")
       .select("id, filename, ocr_text, filtered_text, ocr_status")
@@ -236,11 +234,9 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
 
     await context.supabase.from("cases").update({ status: "processing" }).eq("id", data.caseId);
 
-    // 1b. HIPAA de-identification BEFORE any AI call (tokens + per-patient date shift).
     const privacy = await applyPrivacy(context.supabase, context.userId, data.caseId, combined);
     const aiText = privacy.deidText;
 
-    // 2. Clinical extraction (on de-identified text), then stamp explicit provider-stated MDM & restore identifiers.
     const extractedDeidRaw = addClinicalContext(await callAIJson<Record<string, unknown>>({
       model: MODEL,
       temperature: 0.1,
@@ -252,7 +248,6 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     const extractedDeid = stampDocumentedMdm(extractedDeidRaw, fullRawText);
     const extractedJson = stampDocumentedMdm(privacy.restore(extractedDeid), fullRawText);
 
-    // Get next version.
     const { data: prevExtracted } = await context.supabase
       .from("extracted_data")
       .select("version")
@@ -270,7 +265,6 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     });
     if (extErr) throw new Error(extErr.message);
 
-    // Auto-fill case metadata from extracted clinical data.
     try {
       const ex = extractedJson as {
         demographics?: { patient_ref?: string | null; age?: number | null; sex?: string | null };
@@ -294,7 +288,6 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
       }
     } catch { /* best-effort */ }
 
-    // 3. Coding orchestrator
     const { data: caseRow } = await context.supabase
       .from("cases")
       .select("specialty, payer, date_of_service")
@@ -311,33 +304,31 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
       dos: (extractedJson as { encounter?: { date_of_service?: string | null } }).encounter?.date_of_service ?? caseRow?.date_of_service ?? null,
       extracted: extractedJson,
     });
-      const ctxMemory = await lookupMemory(ctxParts, "context");
-  const turso = await getTurso().catch(() => null);
-  const dbPackage = turso
-    ? await retrieveCodingPackageFromTurso(turso, fullRawText, extractedJson)
-    : { formatted_prompt_block: "" };
+    const ctxMemory = await lookupMemory(ctxParts, "context");
+    const turso = await getTurso().catch(() => null);
+    const dbPackage = turso
+      ? await retrieveCodingPackageFromTurso(turso, fullRawText, extractedJson)
+      : { formatted_prompt_block: "" };
 
-  const rawReport = await callAIJson<CodingReport>({
-    model: MODEL,
-    temperature: 0.1,
-    messages: [
-      { role: "system", content: await promptFor("orchestrator", CODING_ORCHESTRATOR_PROMPT) },
-      {
-        role: "user",
-        content: `CASE SPECIALTY: ${caseRow?.specialty ?? "unspecified"}\nCASE PAYER: ${caseRow?.payer ?? "not specified — infer the payer from the record's insurance data and state which ruleset you applied"}\nTODAY'S DATE: ${new Date().toISOString().slice(0, 10)}\nCODING SETTING RULE: ${/^(21|51|61)$/.test((ctxParts.pos ?? "").replace(/\D/g, "")) ? "facility/inpatient (uncertain diagnoses may be coded per Section II.H/III.C)" : "professional/outpatient (never code probable/suspected/rule-out diagnoses; code signs/symptoms instead - Section IV.H)"}${memoryPromptHint(ctxMemory.rows)}\n\n${dbPackage.formatted_prompt_block ? dbPackage.formatted_prompt_block + "\n\n" : ""}EXTRACTED CLINICAL DATA (JSON, de-identified):\n${JSON.stringify(extractedDeid, null, 2)}\n\nORIGINAL RECORD TEXT (de-identified, for evidence quotes):\n${aiText.slice(0, 200_000)}`,
-      },
-    ],
-  });
+    const rawReport = await callAIJson<CodingReport>({
+      model: MODEL,
+      temperature: 0.1,
+      messages: [
+        { role: "system", content: await promptFor("orchestrator", CODING_ORCHESTRATOR_PROMPT) },
+        {
+          role: "user",
+          content: `CASE SPECIALTY: ${caseRow?.specialty ?? "unspecified"}\nCASE PAYER: ${caseRow?.payer ?? "not specified — infer the payer from the record's insurance data and state which ruleset you applied"}\nTODAY'S DATE: ${new Date().toISOString().slice(0, 10)}\nCODING SETTING RULE: ${/^(21|51|61)$/.test((ctxParts.pos ?? "").replace(/\D/g, "")) ? "facility/inpatient (uncertain diagnoses may be coded per Section II.H/III.C)" : "professional/outpatient (never code probable/suspected/rule-out diagnoses; code signs/symptoms instead - Section IV.H)"}${memoryPromptHint(ctxMemory.rows)}\n\n${dbPackage.formatted_prompt_block ? dbPackage.formatted_prompt_block + "\n\n" : ""}EXTRACTED CLINICAL DATA (JSON, de-identified):\n${JSON.stringify(extractedDeid, null, 2)}\n\nORIGINAL RECORD TEXT (de-identified, for evidence quotes):\n${aiText.slice(0, 200_000)}`,
+        },
+      ],
+    });
 
     const rawFixed = applyClaimCorrections(rawReport as never, aiText).report;
     const report = privacy.restore(rawFixed);
 
-    // 4. Deterministic + Turso CMS Compliance Validation (skips slow 3rd LLM call when no hard DB errors)
     const dosTrue = (extractedJson as { encounter?: { date_of_service?: string | null } }).encounter?.date_of_service ?? caseRow?.date_of_service ?? null;
     const fullText = fullRawText;
     const ver = await buildVerification(report as unknown as Record<string, unknown>, dosTrue, caseRow?.payer ?? null, extractedJson);
 
-    const turso = await getTurso().catch(() => null);
     let groundedIcdBlock = "";
     if (turso) {
       try {
@@ -432,7 +423,6 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     return { ok: true, extractedVersion: nextExtVersion, reportVersion: nextRepVersion, fixesApplied: fixed };
   });
 
-// Re-run the coding orchestrator using OCR + extracted data + current report + chat feedback
 export const recodeFromChat = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => z.object({ caseId: z.string().uuid() }).parse(d))
