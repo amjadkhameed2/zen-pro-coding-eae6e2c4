@@ -21,15 +21,13 @@ export async function applyUniversalCmsRules(
   const normSource = sourceNote.toLowerCase().replace(/\s+/g, " ");
   const dosCompact = String(dosIso || new Date().toISOString().slice(0, 10)).replace(/-/g, "");
 
-  // 0. GENERAL VACCINE vs. THERAPEUTIC INJECTION RULE (AMA CPT):
-  // When a vaccine product (90476-90759) is billed alongside 96372 (therapeutic injection),
-  // replace 96372 with the proper immunization administration CPT from Turso `cpt_codes` and link Z23.
-  const hasVaccineLine = procedures.some((p: any) => VACCINE_PRODUCT_RE.test(String(p.cpt || "")));
+  // 0. GENERAL VACCINE vs. THERAPEUTIC INJECTION RULE (AMA CPT)
+  const hasVaccineLine = procedures.some((p: any) => VACCINE_PRODUCT_RE.test(String(p.cpt || p.hcpcs || "")));
   if (hasVaccineLine) {
     let z23Idx = diagnoses.findIndex((d: any) => String(d.icd10_cm || "").toUpperCase() === "Z23");
     if (z23Idx === -1) {
       const vacQuote =
-        String(procedures.find((p: any) => VACCINE_PRODUCT_RE.test(String(p.cpt || "")))?.evidence_quote || "").trim() ||
+        String(procedures.find((p: any) => VACCINE_PRODUCT_RE.test(String(p.cpt || p.hcpcs || "")))?.evidence_quote || "").trim() ||
         "immunization";
       diagnoses.push({
         icd10_cm: "Z23",
@@ -55,12 +53,15 @@ export async function applyUniversalCmsRules(
     });
 
     for (const proc of procedures) {
-      const code = String(proc.cpt || "");
+      const code = String(proc.cpt || proc.hcpcs || "");
       if (VACCINE_PRODUCT_RE.test(code)) {
+        proc.cpt = code;
+        proc.hcpcs = null;
         proc.dx_pointers = [z23Ptr];
       }
       if (code === "96372" && adminCpt) {
         proc.cpt = adminCpt.hcpcs;
+        proc.hcpcs = null;
         proc.description = adminCpt.description;
         proc.dx_pointers = [z23Ptr];
         proc.modifiers = (proc.modifiers || []).filter((m: any) => String(m.code) !== "51");
@@ -78,8 +79,7 @@ export async function applyUniversalCmsRules(
     }
   }
 
-  // 0b. GENERAL COVERAGE RECOVERY (Law 2):
-  // Ensure every documented active repairable wound diagnosis or Z23 immunization has a supporting service line.
+  // 0b. GENERAL COVERAGE RECOVERY (Law 2)
   for (let dxIdx = 0; dxIdx < diagnoses.length; dxIdx++) {
     const dx = diagnoses[dxIdx];
     const dxCode = String(dx.icd10_cm || "").toUpperCase();
@@ -222,7 +222,6 @@ export async function applyUniversalCmsRules(
             blockingIssues.push(`CPT ${proc.cpt} has CMS status '${status}' (Deleted/Invalid for Medicare).`);
           }
 
-          // General CMS PFS `mult_proc` Indicator Guard (mult_proc === '0' prohibits Modifier 51)
           if (multProc === "0" && Array.isArray(proc.modifiers)) {
             const had51 = proc.modifiers.some((m: any) => String(m.code) === "51");
             if (had51) {
@@ -242,8 +241,7 @@ export async function applyUniversalCmsRules(
 
           const quoteLower = String(proc.evidence_quote || "").toLowerCase();
 
-          // 2a. General Wound Repair Descriptor & Size-Range Verification against Turso `cpt_codes`
-          // Matches both "Simple repair of superficial wounds..." and "Repair, intermediate, wounds of..."
+          // 2a. General Wound Repair Descriptor & Size-Range Verification
           if (/\brepair\b/.test(officialDesc) && /\bwounds?\b/.test(officialDesc)) {
             const isSimpleDoc =
               /\bsimple\b/.test(quoteLower) ||
@@ -277,7 +275,7 @@ export async function applyUniversalCmsRules(
             }
           }
 
-          // 2b. General Vaccine Product Descriptor Verification (Tdap vs Td by official CMS descriptor)
+          // 2b. General Vaccine Product Descriptor Verification
           if (officialDesc.includes("toxoids") || officialDesc.includes("vaccine")) {
             const mentionsTdap = /\btdap\b|acellular\s+pertussis/.test(normSource);
             if (mentionsTdap && !officialDesc.includes("acellular pertussis")) {
@@ -393,8 +391,10 @@ export async function applyUniversalCmsRules(
     }
   }
 
-  // 4. UNIVERSAL NCCI PTP PAIRWISE BUNDLING CHECK (via `ncci_ptp_edits`)
+  // 4. UNIVERSAL NCCI PTP PAIRWISE BUNDLING & UNNECESSARY MODIFIER 59/XS/XU STRIPPING
   const activeCodes = procedures.map((p: any) => String(p.cpt || p.hcpcs || "").trim()).filter(Boolean);
+  const bundledColumn2Set = new Set<string>();
+
   for (let i = 0; i < activeCodes.length; i++) {
     for (let j = i + 1; j < activeCodes.length; j++) {
       const c1 = activeCodes[i];
@@ -410,6 +410,7 @@ export async function applyUniversalCmsRules(
         if ((ptpRes.rows ?? []).length > 0) {
           const modInd = String(ptpRes.rows[0].modifier_ind || "");
           const col2Code = String(ptpRes.rows[0].column_2 || "");
+          bundledColumn2Set.add(col2Code);
           const col2Proc = procedures.find((p: any) => (p.cpt || p.hcpcs) === col2Code);
           const hasUnbundleMod = (col2Proc?.modifiers || []).some((m: any) =>
             ["59", "XE", "XS", "XP", "XU", "25", "57"].includes(String(m.code))
@@ -428,6 +429,27 @@ export async function applyUniversalCmsRules(
       } catch {
         // Safe fallback
       }
+    }
+  }
+
+  // General Rule: Modifier 59 / XS / XU is ONLY valid when an active NCCI PTP edit bundles that code.
+  // When no NCCI PTP edit exists (e.g., separate anatomical repair sites), strip 59 so Modifier 51 applies cleanly.
+  for (const proc of procedures) {
+    const code = String(proc.cpt || proc.hcpcs || "").trim();
+    const mods = Array.isArray(proc.modifiers) ? proc.modifiers : [];
+    const has59 = mods.some((m: any) => ["59", "XS", "XU"].includes(String(m.code)));
+    if (has59 && !bundledColumn2Set.has(code)) {
+      proc.modifiers = mods.filter((m: any) => !["59", "XS", "XU"].includes(String(m.code)));
+      corrections.push({
+        line: proc.line_number,
+        code,
+        before: `${code}-59`,
+        after: code,
+        rule_ref: "CMS NCCI Manual Ch. 1 (Modifier 59 vs. Modifier 51)",
+        reason: `Removed unnecessary Modifier 59 from ${code} because no active NCCI PTP bundling edit exists on this claim.`,
+        applied_by: "RuleEngine",
+        timestamp: new Date().toISOString(),
+      });
     }
   }
 }
