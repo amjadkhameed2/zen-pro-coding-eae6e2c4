@@ -107,7 +107,7 @@ const phraseRe = (p: string) =>
   new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(p.trim()).replace(/\s+/g, "\\s+")}(?![a-z0-9])`, "i");
 
 function findTrigger(list: string[], text: string): string | null {
-  // longest phrase first so "no evidence of" beats "no"
+  if (!text) return null;
   for (const p of [...list].sort((a, b) => b.length - a.length)) {
     if (p.endsWith(":") || p.startsWith(" ") || p === "?" || p.endsWith(" ")) {
       if (text.toLowerCase().includes(p)) return p.trim();
@@ -131,16 +131,15 @@ function sentenceStart(value: string): number {
 
 const anyTrigger = (seg: string): boolean =>
   !!(
-    findTrigger(PRE_NEG, seg) ?? findTrigger(UNCERTAIN, seg) ?? findTrigger(HISTORICAL, seg) ??
-    findTrigger(FAMILY, seg) ?? findTrigger(PLANNED, seg) ?? findTrigger(RESOLVED, seg) ??
+    findTrigger(PRE_NEG, seg) ??
+    findTrigger(UNCERTAIN, seg) ??
+    findTrigger(HISTORICAL, seg) ??
+    findTrigger(FAMILY, seg) ??
+    findTrigger(PLANNED, seg) ??
+    findTrigger(RESOLVED, seg) ??
     findTrigger(TERMINATORS, seg)
   );
 
-/**
- * The clause that "owns" the term: walks back over list separators (commas, and/or)
- * until a segment carrying a trigger is found. "Denies chest pain, SOB or nausea"
- * keeps the negation for SOB/nausea, while "..., history of CABG" starts a new clause.
- */
 function clauseScope(before: string): string {
   const seg = before.slice(sentenceStart(before));
   const pieces = seg.split(/,|\band\b|\bor\b|\/|&/i);
@@ -153,7 +152,6 @@ function clauseScope(before: string): string {
   return tokens.slice(-MAX_SCOPE_TOKENS * 2).join(" ");
 }
 
-/** Negation / uncertainty never cross a contrast or positive-finding term. */
 function cutAtTerminator(clause: string): string {
   const lower = clause.toLowerCase();
   let cut = -1;
@@ -178,16 +176,20 @@ function stripPseudo(text: string): string {
 const EMPTY: ClinicalContext = { assertion: "unknown", experiencer: "unknown", temporality: "unknown" };
 
 function analyse(problem: string, evidenceQuote: string) {
-  const quote = evidenceQuote.trim();
-  const term = problem.trim();
+  const quote = typeof evidenceQuote === "string" ? evidenceQuote.trim() : "";
+  const term = typeof problem === "string" ? problem.trim() : "";
   if (!quote || !term) return null;
-  const termPattern = new RegExp(escapeRegExp(term).replace(/\s+/g, "\\s+"), "i");
-  const mention = termPattern.exec(quote);
+  let mention: RegExpExecArray | null = null;
+  try {
+    const termPattern = new RegExp(escapeRegExp(term).replace(/\s+/g, "\\s+"), "i");
+    mention = termPattern.exec(quote);
+  } catch {
+    return null;
+  }
   if (!mention || mention.index === undefined) return null;
 
   const before = quote.slice(Math.max(0, mention.index - 160), mention.index);
   const afterAll = quote.slice(mention.index + mention[0].length, mention.index + mention[0].length + 90);
-  // after-text stops at the next sentence end / terminator for post-triggers
   const after = afterAll.split(/[.;\n]/)[0] ?? afterAll;
   const clause = clauseScope(before);
   const prefix = cutAtTerminator(clause);
@@ -206,12 +208,18 @@ export function classifyClinicalContextDetailed(
 ): DetailedContext {
   const a = analyse(problem, evidenceQuote);
   if (!a) {
-    return { ...EMPTY, coding_action: "unknown", code_hint: null, triggers: [], rationale: "Term not found in the evidence quote." };
+    return {
+      ...EMPTY,
+      coding_action: "unknown",
+      code_hint: null,
+      triggers: [],
+      rationale: "Term not found in the evidence quote.",
+    };
   }
   const { mention, after, prefix, clause } = a;
   const triggers: string[] = [];
 
-  // ---- assertion (uncertainty beats plain presence; list negation carries over) ----
+  // ---- assertion ----
   let assertion: ClinicalContext["assertion"] = "present";
   const preNeg = findTrigger(PRE_NEG, stripPseudo(prefix));
   const postNeg = findTrigger(POST_NEG, after.slice(0, 50));
@@ -240,9 +248,16 @@ export function classifyClinicalContextDetailed(
   const planned = findTrigger(PLANNED, local);
   const resolved = findTrigger(RESOLVED, local);
   const hist = findTrigger(HISTORICAL, clause) ?? findTrigger(HISTORICAL_POST, after.slice(0, 40));
-  if (planned) { temporality = "planned"; triggers.push(planned); }
-  else if (resolved) { temporality = "resolved"; triggers.push(resolved); }
-  else if (hist) { temporality = "historical"; triggers.push(hist); }
+  if (planned) {
+    temporality = "planned";
+    triggers.push(planned);
+  } else if (resolved) {
+    temporality = "resolved";
+    triggers.push(resolved);
+  } else if (hist) {
+    temporality = "historical";
+    triggers.push(hist);
+  }
 
   // ---- coding action ----
   const setting = opts.setting ?? "outpatient";
@@ -273,7 +288,8 @@ export function classifyClinicalContextDetailed(
   } else if (temporality === "resolved") {
     coding_action = "history_code";
     code_hint = "Z86-Z87 (personal history) if clinically relevant";
-    rationale = "Resolved / in remission - not an active diagnosis; use a history code only when relevant to this encounter.";
+    rationale =
+      "Resolved / in remission - not an active diagnosis; use a history code only when relevant to this encounter.";
   } else if (temporality === "historical") {
     coding_action = "history_code";
     code_hint = "Z85-Z87 (personal history), Z92 (history of therapy)";
@@ -304,6 +320,7 @@ export function addClinicalContext(
   extracted: Record<string, unknown>,
   opts: { setting?: CodingSetting } = {},
 ): Record<string, unknown> {
+  if (!isRecord(extracted)) return {};
   const assessment = extracted["assessment"];
   if (!Array.isArray(assessment)) return extracted;
 
@@ -314,7 +331,6 @@ export function addClinicalContext(
       const problem = typeof item["problem"] === "string" ? item["problem"] : "";
       const evidenceQuote = typeof item["evidence_quote"] === "string" ? item["evidence_quote"] : "";
       const d = classifyClinicalContextDetailed(problem, evidenceQuote, opts);
-      // Deterministic tags win over the LLM's tags only when the term was located.
       if (d.assertion === "unknown") return { ...item, ...classifyClinicalContext(problem, evidenceQuote) };
       return {
         ...item,
@@ -332,6 +348,7 @@ export function addClinicalContext(
 
 /** Normalise the free-text PMH / family-history lists so they can never be coded as current. */
 export function tagHistoryLists(extracted: Record<string, unknown>): Record<string, unknown> {
+  if (!isRecord(extracted)) return {};
   const history = extracted["history"];
   if (!isRecord(history)) return extracted;
   const tag = (list: unknown, kind: "personal" | "family") =>
