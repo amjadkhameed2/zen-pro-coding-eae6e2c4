@@ -1,4 +1,4 @@
-// Canonical BillableClaim & Coverage Invariants P1-P12 (Parts 1 & 4 of General Coding Framework).
+// Canonical BillableClaim & Coverage Invariants P1-P13 (Parts 1 & 4 of General Coding Framework).
 import { MODIFIER_51_EXCLUDED_RE } from "./rule-engine";
 
 type Rec = Record<string, unknown>;
@@ -116,7 +116,6 @@ export function buildCanonicalBillableClaim(args: {
 
   const procedures: BillableLine[] = rawProcs.map((p, idx) => {
     const code = s(p["cpt"] || p["hcpcs"]).toUpperCase();
-    // General code_type rule: alphanumeric A-V + 4 digits = HCPCS Level II; 5-digit numeric = CPT
     const isHcpcs = /^[A-V]\d{4}$/.test(code);
     if (isHcpcs) {
       p["hcpcs"] = code;
@@ -250,6 +249,14 @@ export function buildCanonicalBillableClaim(args: {
     if (!line.description || line.description.length < 5) {
       invariantViolations.push(`P12: Procedure ${line.code} is missing an official CMS CPT descriptor.`);
     }
+  }
+
+  // P13: Global period return-to-OR must carry Modifier 78 (complication) or 79 (unrelated)
+  const inGlobalReturnToOr =
+    /\b(\d{1,2}[- ]day\s+global|post[- ]op(?:erative)?)\b/.test(noteLower) &&
+    /\breturn(?:ed|ing)?\s+to\s+(?:the\s+)?(?:operating\s+room|or)\b/.test(noteLower);
+  if (inGlobalReturnToOr && procedures.some((p) => !/^99\d{3}$/.test(p.code) && !p.modifiers.includes("78") && !p.modifiers.includes("79"))) {
+    invariantViolations.push("P13: Return to operating room during global postoperative period requires Modifier 78 or 79.");
   }
 
   const allBlockers = [...new Set([...blockingIssues, ...invariantViolations])];
