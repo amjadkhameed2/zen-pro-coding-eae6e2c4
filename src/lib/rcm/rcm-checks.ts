@@ -39,14 +39,36 @@ export function carveMinutesFromProcedures(procs: Rec[]): number | null {
   return null;
 }
 
+/** Persistent E/M category detector from clinical text & extracted metadata so New vs Established never regresses. */
+export function inferEmCategoryFromText(recordText: string, extracted: unknown, fallbackCode?: string): EmCategory | null {
+  const norm = recordText.toLowerCase().replace(/\s+/g, " ");
+  const mdm = isRec(extracted) && isRec(extracted["mdm_inputs"]) ? (extracted["mdm_inputs"] as MdmInputs) : null;
+
+  if (/\b(emergency\s+department|ed\s+visit|er\s+visit)\b/.test(norm)) return "ed";
+  if (/\b(initial\s+hospital|admitted\s+to\s+inpatient|inpatient\s+admission)\b/.test(norm)) return "hospital_initial";
+  if (/\b(subsequent\s+hospital|hospital\s+progress\s+note)\b/.test(norm)) return "hospital_subsequent";
+  if (/\b(new\s+patient|new\s+to\s+this\s+(?:practice|clinic|urgent\s+care|office))\b/.test(norm)) return "office_new";
+  if (/\b(established\s+patient|follow[- ]up\s+visit|return\s+visit)\b/.test(norm)) return "office_established";
+
+  if (mdm?.em_category) return mdm.em_category;
+  return fallbackCode ? categoryOfCode(fallbackCode) : null;
+}
+
 /** Deterministic E/M level for a finished report (null when there is no E/M line or no MDM inputs). */
-export function computeReportEm(report: Rec, extracted: unknown, medicare?: boolean): { em: EmResult; audit: ReturnType<typeof auditReportedEm>; reportedCode: string; lineIndex: number } | null {
+export function computeReportEm(
+  report: Rec,
+  extracted: unknown,
+  medicare?: boolean,
+  recordText = "",
+): { em: EmResult; audit: ReturnType<typeof auditReportedEm>; reportedCode: string; lineIndex: number } | null {
   const procs = (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec);
   const mdm = isRec(extracted) && isRec(extracted["mdm_inputs"]) ? (extracted["mdm_inputs"] as MdmInputs) : null;
   const lineIndex = procs.findIndex((p) => categoryOfCode(s(p["cpt"] || p["hcpcs"]).toUpperCase()));
   if (!mdm || lineIndex < 0) return null;
   const reportedCode = s(procs[lineIndex]!["cpt"] || procs[lineIndex]!["hcpcs"]).toUpperCase();
-  const category = (mdm.em_category as EmCategory | null) ?? categoryOfCode(reportedCode);
+  const category = recordText
+    ? inferEmCategoryFromText(recordText, extracted, reportedCode)
+    : (mdm.em_category as EmCategory | null) ?? categoryOfCode(reportedCode);
   if (!category) return null;
   const em = computeEmLevel({
     category,
@@ -73,6 +95,7 @@ export function runRcmRules(args: {
   excludes1?: Excludes1Rule[];
   addons?: AddOnRule[];
   medicare?: boolean;
+  recordText?: string;
 }): { findings: RcmFinding[]; em: EmResult | null; emAudit: ReturnType<typeof auditReportedEm> | null } {
   const findings: RcmFinding[] = [];
   const report = args.report;
@@ -83,7 +106,7 @@ export function runRcmRules(args: {
   for (const c of findExcludes1Conflicts(dx.map((d) => s(d["icd10_cm"])).filter(Boolean), args.excludes1 ?? BUILTIN_EXCLUDES1))
     findings.push({ severity: "error", area: "excludes1", code: `${c.a} / ${c.b}`, message: c.message, suggestion: "Query the provider whether the conditions are unrelated, otherwise report only the supported one." });
 
-  // 1b. Known high-frequency ICD-10 mistakes, re-checked deterministically (the model varies run to run)
+  // 1b. Known high-frequency ICD-10 mistakes
   const inpatient = procs.some((p) => /^(21|51|61)$/.test(s(p["place_of_service"]).replace(/\D/g, "")));
   for (const g of checkDxGuards(dx.map((d) => ({ code: s(d["icd10_cm"]), quote: s(d["evidence_quote"]), text: `${s(d["evidence_quote"])} ${s(d["reasoning"])}` })).filter((d) => d.code), { inpatient }))
     findings.push({ severity: g.severity, area: "dx_guard", code: g.code, message: g.message, suggestion: g.suggestion });
@@ -107,7 +130,9 @@ export function runRcmRules(args: {
   const reportedEm = lines.find((l) => categoryOfCode(l.code));
   const carveFromText = carveMinutesFromProcedures(procs);
   if (mdm && reportedEm) {
-    const category = (mdm.em_category as EmCategory | null) ?? categoryOfCode(reportedEm.code);
+    const category = args.recordText
+      ? inferEmCategoryFromText(args.recordText, args.extracted, reportedEm.code)
+      : (mdm.em_category as EmCategory | null) ?? categoryOfCode(reportedEm.code);
     if (category) {
       em = computeEmLevel({
         category,
