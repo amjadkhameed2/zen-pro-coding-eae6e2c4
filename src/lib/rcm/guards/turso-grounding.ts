@@ -21,8 +21,7 @@ export interface DatabaseCodingPackage {
   formatted_prompt_block: string;
 }
 
-// Expands 28-character CMS PFS short abbreviations (e.g., "Rpr f/e/e/n/l/m 2.6-5.0 cm", "Office o/p new mod 45 min")
-// into full, human-readable AMA CPT descriptors for production billing reports.
+// Expands 28-character CMS PFS short abbreviations into full, human-readable AMA CPT descriptors
 export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string): string {
   const desc = rawDesc.trim();
   if (!desc) return desc;
@@ -38,6 +37,20 @@ export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string): string
       ? "face, ears, eyelids, nose, lips and/or mucous membranes"
       : "scalp, neck, axillae, external genitalia, trunk and/or extremities (including hands and feet)";
     return `${complexity} ${site}; ${range}`;
+  }
+
+  // Subcutaneous / muscle / bone debridement (11042-11047)
+  if (/^Dbrdmt\s+subq\s+tis\s+1st\s+20sqcm\/<$/i.test(desc)) {
+    return "Debridement, subcutaneous tissue (includes epidermis and dermis, if performed); first 20 sq cm or less";
+  }
+  if (/^Dbrdmt\s+subq\s+tis\s+ea\s+20sqcm$/i.test(desc)) {
+    return "Debridement, subcutaneous tissue (includes epidermis and dermis, if performed); each additional 20 sq cm, or part thereof";
+  }
+  if (/^Dbrdmt\s+mscl\/fascia\s+1st\s+20sqcm$/i.test(desc)) {
+    return "Debridement, muscle and/or fascia (includes epidermis, dermis, and subcutaneous tissue, if performed); first 20 sq cm or less";
+  }
+  if (/^Dbrdmt\s+bone\s+1st\s+20\s*sq\s*cm\/<$/i.test(desc)) {
+    return "Debridement, bone (includes epidermis, dermis, subcutaneous tissue, muscle and/or fascia, if performed); first 20 sq cm or less";
   }
 
   // Office/outpatient E/M (99202-99215)
@@ -94,6 +107,11 @@ function expandClinicalSynonyms(phrase: string): string[][] {
         : "simple repair";
     const isFace = /\b(face|facial|forehead|eyebrow|eyelid|cheek|chin|nose|lip|ear)\b/.test(low);
     queries.push([comp, isFace ? "face" : "extremities"]);
+  }
+
+  if (/\b(debridement|debride|necrotic)\b/.test(low)) {
+    queries.push(["debridement", "subcutaneous"]);
+    queries.push(["dbrdmt", "subq"]);
   }
 
   if (/\b(tdap|tetanus)\b/.test(low)) {
