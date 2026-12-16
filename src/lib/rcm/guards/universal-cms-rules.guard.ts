@@ -21,7 +21,7 @@ export async function applyUniversalCmsRules(
   const normSource = sourceNote.toLowerCase().replace(/\s+/g, " ");
   const dosCompact = String(dosIso || new Date().toISOString().slice(0, 10)).replace(/-/g, "");
 
-  // 0. GENERAL VACCINE vs. THERAPEUTIC INJECTION RULE (AMA CPT)
+  // 0. GENERAL VACCINE vs. THERAPEUTIC INJECTION RULE (AMA CPT) & MISSING VACCINE RECOVERY
   const hasVaccineLine = procedures.some((p: any) => VACCINE_PRODUCT_RE.test(String(p.cpt || p.hcpcs || "")));
   if (hasVaccineLine) {
     let z23Idx = diagnoses.findIndex((d: any) => String(d.icd10_cm || "").toUpperCase() === "Z23");
@@ -76,6 +76,95 @@ export async function applyUniversalCmsRules(
           timestamp: new Date().toISOString(),
         });
       }
+    }
+  } else if (
+    diagnoses.some((d: any) => String(d.icd10_cm || "").toUpperCase().startsWith("Z23")) &&
+    /\b(administered|given|injected)\b/.test(normSource) &&
+    /\b(tdap|vaccine|vaccination|immuni[sz]|flu|pneumococcal|shingrix|hepatitis)\b/.test(normSource)
+  ) {
+    const z23Idx = diagnoses.findIndex((d: any) => String(d.icd10_cm || "").toUpperCase().startsWith("Z23"));
+    const z23Ptr = z23Idx + 1;
+    const vacLine = sourceNote
+      .split(/\r?\n/)
+      .find((l) => /\b(tdap|vaccine|vaccination|immuni[sz]|flu|pneumococcal|shingrix|hepatitis)\b/i.test(l) && /\b(administered|given|injected|im|intramuscular)\b/i.test(l));
+    const isTdap = /\btdap\b|acellular\s+pertussis/.test(normSource);
+    const ageMatch = /\b(\d{1,3})[- ]year[- ]old\b/i.exec(sourceNote);
+    const age = ageMatch ? Number(ageMatch[1]) : 18;
+
+    const vacCpt = isTdap
+      ? await resolveCptByDescriptorAndSize(turso, {
+          requiredKeywords: ["tetanus", "diphtheria", "acellular pertussis"],
+          excludedKeywords: ["inactivated poliovirus", "hepatitis", "haemophilus"],
+        })
+      : null;
+
+    const adminKeywords = age <= 18 && /\bcounsel/i.test(normSource)
+      ? ["immunization administration", "counseling"]
+      : ["immunization administration", "1 vaccine"];
+    const adminCpt = await resolveCptByDescriptorAndSize(turso, {
+      requiredKeywords: adminKeywords,
+      excludedKeywords: ["each additional", "intranasal", "oral"],
+    });
+
+    const pos = String(procedures[0]?.place_of_service || "11");
+    const quote = (vacLine ?? String(diagnoses[z23Idx]?.evidence_quote || "")).trim();
+
+    if (vacCpt) {
+      const lineNum = procedures.length + 1;
+      procedures.push({
+        cpt: vacCpt.hcpcs,
+        hcpcs: null,
+        units: { value: 1, source: "Immunization Plan", rationale: "Single vaccine dose administered" },
+        modifiers: [],
+        reasoning: "Vaccine product administered per clinical plan.",
+        confidence: "High",
+        source_ref: "Plan",
+        description: vacCpt.description,
+        dx_pointers: [z23Ptr],
+        line_number: lineNum,
+        evidence_quote: quote,
+        place_of_service: pos,
+        evidence_verified: true,
+      });
+      corrections.push({
+        line: lineNum,
+        code: vacCpt.hcpcs,
+        before: "(missing vaccine)",
+        after: vacCpt.hcpcs,
+        rule_ref: "Coverage Invariant P2/P4 + CMS CPT Vaccine Descriptor Match",
+        reason: `Auto-added ${vacCpt.hcpcs} from Turso cpt_codes for documented vaccine linked to Z23.`,
+        applied_by: "RuleEngine",
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    if (adminCpt) {
+      const lineNum = procedures.length + 1;
+      procedures.push({
+        cpt: adminCpt.hcpcs,
+        hcpcs: null,
+        units: { value: 1, source: "Immunization Plan", rationale: "Single vaccine administration" },
+        modifiers: [],
+        reasoning: "Vaccine administration code required alongside vaccine product.",
+        confidence: "High",
+        source_ref: "Plan",
+        description: adminCpt.description,
+        dx_pointers: [z23Ptr],
+        line_number: lineNum,
+        evidence_quote: quote,
+        place_of_service: pos,
+        evidence_verified: true,
+      });
+      corrections.push({
+        line: lineNum,
+        code: adminCpt.hcpcs,
+        before: "(missing admin)",
+        after: adminCpt.hcpcs,
+        rule_ref: "CMS CPT Immunization Administration Rule",
+        reason: `Auto-added ${adminCpt.hcpcs} from Turso cpt_codes for vaccine administration linked to Z23.`,
+        applied_by: "RuleEngine",
+        timestamp: new Date().toISOString(),
+      });
     }
   }
 
@@ -432,8 +521,6 @@ export async function applyUniversalCmsRules(
     }
   }
 
-  // General Rule: Modifier 59 / XS / XU is ONLY valid when an active NCCI PTP edit bundles that code.
-  // When no NCCI PTP edit exists (e.g., separate anatomical repair sites), strip 59 so Modifier 51 applies cleanly.
   for (const proc of procedures) {
     const code = String(proc.cpt || proc.hcpcs || "").trim();
     const mods = Array.isArray(proc.modifiers) ? proc.modifiers : [];
