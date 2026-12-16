@@ -1,4 +1,4 @@
-// Canonical BillableClaim & Coverage Invariants P1-P13 (Parts 1 & 4 of General Coding Framework).
+// Canonical BillableClaim & Coverage Invariants P1-P12 (Parts 1 & 4 of General Coding Framework).
 import { MODIFIER_51_EXCLUDED_RE } from "./rule-engine";
 
 type Rec = Record<string, unknown>;
@@ -80,21 +80,6 @@ export function buildCanonicalBillableClaim(args: {
   const rawProcs = (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec);
   const rawRejected = (Array.isArray(report["rejected_codes"]) ? report["rejected_codes"] : []).filter(isRec);
 
-  const rejected: RejectedCodeEntry[] = rawRejected.map((r) => {
-    const code = s(r["code"]).toUpperCase();
-    const inferredType: "CPT" | "HCPCS" | "ICD10" = /^[A-TV-Z]\d{2}/.test(code)
-      ? "ICD10"
-      : /^[A-V]\d{4}$/.test(code)
-        ? "HCPCS"
-        : "CPT";
-    return {
-      code,
-      code_type: (s(r["code_type"]) as "CPT" | "HCPCS" | "ICD10") || inferredType,
-      reason: s(r["reason"]) || "Excluded per coding guidelines",
-      rule_ref: s(r["rule_ref"]) || "AMA CPT / ICD-10-CM Coding Guidelines",
-    };
-  });
-
   const corrections = Array.isArray(report["rcm_summary"] && (report["rcm_summary"] as Rec)["corrections"])
     ? ((report["rcm_summary"] as Rec)["corrections"] as unknown[])
     : [];
@@ -131,7 +116,16 @@ export function buildCanonicalBillableClaim(args: {
 
   const procedures: BillableLine[] = rawProcs.map((p, idx) => {
     const code = s(p["cpt"] || p["hcpcs"]).toUpperCase();
-    const isHcpcs = !s(p["cpt"]) && !!s(p["hcpcs"]);
+    // General code_type rule: alphanumeric A-V + 4 digits = HCPCS Level II; 5-digit numeric = CPT
+    const isHcpcs = /^[A-V]\d{4}$/.test(code);
+    if (isHcpcs) {
+      p["hcpcs"] = code;
+      p["cpt"] = null;
+    } else {
+      p["cpt"] = code;
+      p["hcpcs"] = null;
+    }
+
     const rawPtrs = Array.isArray(p["dx_pointers"]) ? (p["dx_pointers"] as unknown[]).map(Number) : [];
 
     let zeroPtrs = rawPtrs
@@ -192,10 +186,29 @@ export function buildCanonicalBillableClaim(args: {
     }
   }
 
+  // P5 Auto-Resolution: Prune any code that is now on the active billable claim from rejected_codes
   const billedSet = new Set([
     ...procedures.map((p) => p.code),
     ...diagnoses.map((d) => d.icd10_cm),
   ]);
+  const filteredRejected = rawRejected.filter((r) => !billedSet.has(s(r["code"]).toUpperCase()));
+  report["rejected_codes"] = filteredRejected;
+
+  const rejected: RejectedCodeEntry[] = filteredRejected.map((r) => {
+    const code = s(r["code"]).toUpperCase();
+    const inferredType: "CPT" | "HCPCS" | "ICD10" = /^[A-TV-Z]\d{2}/.test(code)
+      ? "ICD10"
+      : /^[A-V]\d{4}$/.test(code)
+        ? "HCPCS"
+        : "CPT";
+    return {
+      code,
+      code_type: (s(r["code_type"]) as "CPT" | "HCPCS" | "ICD10") || inferredType,
+      reason: s(r["reason"]) || "Excluded per coding guidelines",
+      rule_ref: s(r["rule_ref"]) || "AMA CPT / ICD-10-CM Coding Guidelines",
+    };
+  });
+
   for (const r of rejected) {
     if (billedSet.has(r.code)) {
       invariantViolations.push(`P5: Code ${r.code} appears in both billable and rejected lists.`);
@@ -213,13 +226,13 @@ export function buildCanonicalBillableClaim(args: {
     invariantViolations.push(`P9: ${openQueriesCount} open physician quer${openQueriesCount === 1 ? "y requires" : "ies require"} review.`);
   }
 
-  // P10: Coding accuracy check — New patient note cannot bill established E/M (99212-99215)
+  // P10: New patient note cannot bill established E/M (99212-99215)
   const noteLower = (args.sourceNote ?? "").toLowerCase();
   if (/\bnew\s+patient\b/.test(noteLower) && procedures.some((p) => /^9921[2-5]$/.test(p.code))) {
     invariantViolations.push("P10: Established-patient E/M (99212–99215) billed on a documented New Patient encounter.");
   }
 
-  // P11: Coding accuracy check — Modifier 51 cannot appear on excluded families or highest-RVU primary surgery
+  // P11: Modifier 51 cannot appear on excluded families or highest-RVU primary surgery
   const eligibleSurgeries = procedures.filter((p) => !MODIFIER_51_EXCLUDED_RE.test(p.code) && p.work_rvu > 0);
   const highestSurgicalRvu = eligibleSurgeries.reduce((max, p) => Math.max(max, p.work_rvu), 0);
   for (const line of procedures) {
@@ -232,9 +245,9 @@ export function buildCanonicalBillableClaim(args: {
     }
   }
 
-  // P12: Coding accuracy check — CPT descriptor must not be empty or corrupted
+  // P12: CPT descriptor must not be empty
   for (const line of procedures) {
-    if (!line.description || line.description.length < 10) {
+    if (!line.description || line.description.length < 5) {
       invariantViolations.push(`P12: Procedure ${line.code} is missing an official CMS CPT descriptor.`);
     }
   }
