@@ -3,6 +3,7 @@ import { resolveCptByDescriptorAndSize } from "./turso-grounding";
 
 const FACE_ANATOMY_RE = /\b(face|facial|forehead|eyebrow|eyelid|cheek|chin|nose|nasal|lip|ear|auricle|mucous\s+membrane)\b/i;
 const VACCINE_PRODUCT_RE = /^90(47[6-9]|[567]\d\d)$/;
+const VACCINE_ADMIN_RE = /^(9046[01]|9047[1-4]|G000[89]|G0010)$/;
 
 export async function applyUniversalCmsRules(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -21,7 +22,37 @@ export async function applyUniversalCmsRules(
   const normSource = sourceNote.toLowerCase().replace(/\s+/g, " ");
   const dosCompact = String(dosIso || new Date().toISOString().slice(0, 10)).replace(/-/g, "");
 
-  // 0. GENERAL VACCINE vs. THERAPEUTIC INJECTION RULE (AMA CPT) & MISSING VACCINE RECOVERY
+  // 0a. GENERAL DUPLICATE SAME-DAY PROCEDURE DEDUPLICATION:
+  // Remove duplicate identical CPT lines on the same DOS when no distinct modifier (59/76/77/RT/LT) justifies a second unit/line.
+  const seenSingleCodes = new Set<string>();
+  for (let idx = procedures.length - 1; idx >= 0; idx--) {
+    const p = procedures[idx];
+    const c = String(p?.cpt || p?.hcpcs || "").trim().toUpperCase();
+    const mods = (Array.isArray(p?.modifiers) ? p.modifiers : []).map((m: any) => String(m?.code || m).toUpperCase());
+    const hasDistinctMod = mods.some((m: string) => ["59", "76", "77", "XE", "XS", "XP", "XU", "RT", "LT"].includes(m));
+    if (c && !hasDistinctMod) {
+      if (seenSingleCodes.has(c)) {
+        procedures.splice(idx, 1);
+        corrections.push({
+          line: p.line_number ?? idx + 1,
+          code: c,
+          before: `${c} (duplicate line)`,
+          after: "(removed duplicate)",
+          rule_ref: "AMA CPT / CMS Duplicate Line Rule",
+          reason: `Removed duplicate same-day line for ${c} without distinct anatomical or repeat-procedure modifier.`,
+          applied_by: "RuleEngine",
+          timestamp: new Date().toISOString(),
+        });
+      } else {
+        seenSingleCodes.add(c);
+      }
+    }
+  }
+  procedures.forEach((p: any, i: number) => {
+    p.line_number = i + 1;
+  });
+
+  // 0b. GENERAL VACCINE vs. THERAPEUTIC INJECTION RULE (AMA CPT) & MISSING VACCINE/POINTER RECOVERY
   const hasVaccineLine = procedures.some((p: any) => VACCINE_PRODUCT_RE.test(String(p.cpt || p.hcpcs || "")));
   if (hasVaccineLine) {
     let z23Idx = diagnoses.findIndex((d: any) => String(d.icd10_cm || "").toUpperCase() === "Z23");
@@ -58,6 +89,13 @@ export async function applyUniversalCmsRules(
         proc.cpt = code;
         proc.hcpcs = null;
         proc.dx_pointers = [z23Ptr];
+      }
+      if (VACCINE_ADMIN_RE.test(code)) {
+        proc.cpt = code;
+        proc.hcpcs = null;
+        if (!Array.isArray(proc.dx_pointers) || proc.dx_pointers.length === 0 || !proc.dx_pointers.includes(z23Ptr)) {
+          proc.dx_pointers = [z23Ptr];
+        }
       }
       if (code === "96372" && adminCpt) {
         proc.cpt = adminCpt.hcpcs;
@@ -168,7 +206,7 @@ export async function applyUniversalCmsRules(
     }
   }
 
-  // 0b. GENERAL COVERAGE RECOVERY (Law 2)
+  // 0c. GENERAL COVERAGE RECOVERY (Law 2)
   for (let dxIdx = 0; dxIdx < diagnoses.length; dxIdx++) {
     const dx = diagnoses[dxIdx];
     const dxCode = String(dx.icd10_cm || "").toUpperCase();
