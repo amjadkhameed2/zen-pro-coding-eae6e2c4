@@ -1,9 +1,17 @@
 // src/lib/rcm/guards/universal-cms-rules.guard.ts
 import { resolveCptByDescriptorAndSize } from "./turso-grounding";
 
-const FACE_ANATOMY_RE = /\b(face|facial|forehead|eyebrow|eyelid|cheek|chin|nose|nasal|lip|ear|auricle|mucous\s+membrane)\b/i;
+const FACE_ANATOMY_RE =
+  /\b(face|facial|forehead|eyebrow|eyelid|cheek|chin|nose|nasal|lip|ear|auricle|mucous\s+membrane)\b/i;
 const VACCINE_PRODUCT_RE = /^90(47[6-9]|[567]\d\d)$/;
 const VACCINE_ADMIN_RE = /^(9046[01]|9047[1-4]|G000[89]|G0010)$/;
+
+function normalizeIsoDate(raw: string): string {
+  const s = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  return s;
+}
 
 export async function applyUniversalCmsRules(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -20,16 +28,20 @@ export async function applyUniversalCmsRules(
 ) {
   if (!turso?.execute) return;
   const normSource = sourceNote.toLowerCase().replace(/\s+/g, " ");
-  const dosCompact = String(dosIso || new Date().toISOString().slice(0, 10)).replace(/-/g, "");
+  const dosNormalized = normalizeIsoDate(dosIso || new Date().toISOString().slice(0, 10));
 
-  // 0a. GENERAL DUPLICATE SAME-DAY PROCEDURE DEDUPLICATION:
-  // Remove duplicate identical CPT lines on the same DOS when no distinct modifier (59/76/77/RT/LT) justifies a second unit/line.
+  // 0a. GENERAL DUPLICATE SAME-DAY PROCEDURE DEDUPLICATION
   const seenSingleCodes = new Set<string>();
   for (let idx = procedures.length - 1; idx >= 0; idx--) {
     const p = procedures[idx];
     const c = String(p?.cpt || p?.hcpcs || "").trim().toUpperCase();
-    const mods = (Array.isArray(p?.modifiers) ? p.modifiers : []).map((m: any) => String(m?.code || m).toUpperCase());
-    const hasDistinctMod = mods.some((m: string) => ["59", "76", "77", "XE", "XS", "XP", "XU", "RT", "LT"].includes(m));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mods = (Array.isArray(p?.modifiers) ? p.modifiers : []).map((m: any) =>
+      String(m?.code || m).toUpperCase(),
+    );
+    const hasDistinctMod = mods.some((m: string) =>
+      ["59", "76", "77", "XE", "XS", "XP", "XU", "RT", "LT"].includes(m),
+    );
     if (c && !hasDistinctMod) {
       if (seenSingleCodes.has(c)) {
         procedures.splice(idx, 1);
@@ -48,18 +60,26 @@ export async function applyUniversalCmsRules(
       }
     }
   }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   procedures.forEach((p: any, i: number) => {
     p.line_number = i + 1;
   });
 
   // 0b. GENERAL VACCINE vs. THERAPEUTIC INJECTION RULE (AMA CPT) & MISSING VACCINE/POINTER RECOVERY
-  const hasVaccineLine = procedures.some((p: any) => VACCINE_PRODUCT_RE.test(String(p.cpt || p.hcpcs || "")));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const hasVaccineLine = procedures.some((p: any) =>
+    VACCINE_PRODUCT_RE.test(String(p.cpt || p.hcpcs || "")),
+  );
   if (hasVaccineLine) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let z23Idx = diagnoses.findIndex((d: any) => String(d.icd10_cm || "").toUpperCase() === "Z23");
     if (z23Idx === -1) {
       const vacQuote =
-        String(procedures.find((p: any) => VACCINE_PRODUCT_RE.test(String(p.cpt || p.hcpcs || "")))?.evidence_quote || "").trim() ||
-        "immunization";
+        String(
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          procedures.find((p: any) => VACCINE_PRODUCT_RE.test(String(p.cpt || p.hcpcs || "")))
+            ?.evidence_quote || "",
+        ).trim() || "immunization";
       diagnoses.push({
         icd10_cm: "Z23",
         icd10_description: "Encounter for immunization",
@@ -75,9 +95,10 @@ export async function applyUniversalCmsRules(
 
     const ageMatch = /\b(\d{1,3})[- ]year[- ]old\b/i.exec(sourceNote);
     const age = ageMatch ? Number(ageMatch[1]) : 18;
-    const adminKeywords = age <= 18 && /\bcounsel/i.test(normSource)
-      ? ["immunization administration", "counseling"]
-      : ["immunization administration", "1 vaccine"];
+    const adminKeywords =
+      age <= 18 && /\bcounsel/i.test(normSource)
+        ? ["immunization administration", "counseling"]
+        : ["immunization administration", "1 vaccine"];
     const adminCpt = await resolveCptByDescriptorAndSize(turso, {
       requiredKeywords: adminKeywords,
       excludedKeywords: ["each additional", "intranasal", "oral"],
@@ -102,6 +123,7 @@ export async function applyUniversalCmsRules(
         proc.hcpcs = null;
         proc.description = adminCpt.description;
         proc.dx_pointers = [z23Ptr];
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         proc.modifiers = (proc.modifiers || []).filter((m: any) => String(m.code) !== "51");
         corrections.push({
           line: proc.line_number,
@@ -116,15 +138,21 @@ export async function applyUniversalCmsRules(
       }
     }
   } else if (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     diagnoses.some((d: any) => String(d.icd10_cm || "").toUpperCase().startsWith("Z23")) &&
     /\b(administered|given|injected)\b/.test(normSource) &&
     /\b(tdap|vaccine|vaccination|immuni[sz]|flu|pneumococcal|shingrix|hepatitis)\b/.test(normSource)
   ) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const z23Idx = diagnoses.findIndex((d: any) => String(d.icd10_cm || "").toUpperCase().startsWith("Z23"));
     const z23Ptr = z23Idx + 1;
     const vacLine = sourceNote
       .split(/\r?\n/)
-      .find((l) => /\b(tdap|vaccine|vaccination|immuni[sz]|flu|pneumococcal|shingrix|hepatitis)\b/i.test(l) && /\b(administered|given|injected|im|intramuscular)\b/i.test(l));
+      .find(
+        (l) =>
+          /\b(tdap|vaccine|vaccination|immuni[sz]|flu|pneumococcal|shingrix|hepatitis)\b/i.test(l) &&
+          /\b(administered|given|injected|im|intramuscular)\b/i.test(l),
+      );
     const isTdap = /\btdap\b|acellular\s+pertussis/.test(normSource);
     const ageMatch = /\b(\d{1,3})[- ]year[- ]old\b/i.exec(sourceNote);
     const age = ageMatch ? Number(ageMatch[1]) : 18;
@@ -136,9 +164,10 @@ export async function applyUniversalCmsRules(
         })
       : null;
 
-    const adminKeywords = age <= 18 && /\bcounsel/i.test(normSource)
-      ? ["immunization administration", "counseling"]
-      : ["immunization administration", "1 vaccine"];
+    const adminKeywords =
+      age <= 18 && /\bcounsel/i.test(normSource)
+        ? ["immunization administration", "counseling"]
+        : ["immunization administration", "1 vaccine"];
     const adminCpt = await resolveCptByDescriptorAndSize(turso, {
       requiredKeywords: adminKeywords,
       excludedKeywords: ["each additional", "intranasal", "oral"],
@@ -215,6 +244,7 @@ export async function applyUniversalCmsRules(
     const oneBasedPtr = dxIdx + 1;
 
     const hasSupportingLine = procedures.some(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (p: any) =>
         Array.isArray(p.dx_pointers) &&
         p.dx_pointers.includes(oneBasedPtr) &&
@@ -223,15 +253,26 @@ export async function applyUniversalCmsRules(
 
     if (hasSupportingLine) continue;
 
-    if ((dxDesc.includes("laceration") || dxDesc.includes("open wound")) && /\b(repair|closure|sutur)\b/.test(normSource)) {
+    if (
+      (dxDesc.includes("laceration") || dxDesc.includes("open wound")) &&
+      /\b(repair|closure|sutur)\b/.test(normSource)
+    ) {
       const isFace = FACE_ANATOMY_RE.test(`${dxDesc} ${dxQuote}`);
       const siteWords = isFace
         ? ["forehead", "face", "eyebrow", "eyelid", "cheek", "chin", "nose", "lip", "ear"]
         : ["forearm", "arm", "hand", "finger", "leg", "thigh", "foot", "toe", "scalp", "neck", "trunk"];
-      const matchingNoteLine = sourceNote
-        .split(/\r?\n/)
-        .find((l) => siteWords.some((w) => l.toLowerCase().includes(w)) && /(\d+(?:\.\d+)?)\s*cm\b/i.test(l) && /\b(repair|closure|suture)\b/i.test(l))
-        ?? sourceNote.split(/\r?\n/).find((l) => siteWords.some((w) => l.toLowerCase().includes(w)) && /(\d+(?:\.\d+)?)\s*cm\b/i.test(l));
+      const matchingNoteLine =
+        sourceNote
+          .split(/\r?\n/)
+          .find(
+            (l) =>
+              siteWords.some((w) => l.toLowerCase().includes(w)) &&
+              /(\d+(?:\.\d+)?)\s*cm\b/i.test(l) &&
+              /\b(repair|closure|suture)\b/i.test(l),
+          ) ??
+        sourceNote
+          .split(/\r?\n/)
+          .find((l) => siteWords.some((w) => l.toLowerCase().includes(w)) && /(\d+(?:\.\d+)?)\s*cm\b/i.test(l));
 
       const sizeMatch = matchingNoteLine ? /(\d+(?:\.\d+)?)\s*cm\b/i.exec(matchingNoteLine) : null;
       const sizeCm = sizeMatch ? parseFloat(sizeMatch[1]!) : null;
@@ -285,31 +326,48 @@ export async function applyUniversalCmsRules(
     const units = Number(proc.units?.value ?? 1);
 
     // 1. UNIVERSAL HCPCS TERMINATION & FUZZY-INGREDIENT AUTO-REPLACEMENT
+    // Schema: hcpcs_codes(code, long_description, short_description, coverage_code, effective_date, termination_date)
     if (proc.hcpcs) {
       try {
         const hRes = await turso.execute({
-          sql: `SELECT hcpcs, short_description, long_description, term_date FROM hcpcs_codes WHERE hcpcs = ? LIMIT 1`,
+          sql: `SELECT code, short_description, long_description, coverage_code, effective_date, termination_date
+                FROM hcpcs_codes WHERE code = ? LIMIT 1`,
           args: [proc.hcpcs],
         });
         if ((hRes.rows ?? []).length > 0) {
           const row = hRes.rows[0];
-          const termDate = String(row.term_date || "").trim();
-          if (termDate && termDate < dosCompact) {
+          const termDate = normalizeIsoDate(String(row.termination_date || ""));
+          const effDate = normalizeIsoDate(String(row.effective_date || ""));
+          const covCode = String(row.coverage_code || "").trim().toUpperCase();
+
+          if (effDate && dosNormalized && effDate > dosNormalized) {
+            blockingIssues.push(
+              `HCPCS ${proc.hcpcs} is not effective until ${effDate} (Date of Service: ${dosNormalized}).`,
+            );
+          }
+
+          if (covCode === "I") {
+            blockingIssues.push(
+              `HCPCS ${proc.hcpcs} has coverage code 'I' (not valid for Medicare; another code must be used).`,
+            );
+          }
+
+          if (termDate && termDate < dosNormalized) {
             const longDesc = String(row.long_description || "");
             const shortDesc = String(row.short_description || "");
             const drugPrefix = longDesc.split(/\s+/).slice(0, 2).join(" ");
 
             const activeMatch = await turso.execute({
-              sql: `SELECT hcpcs, long_description FROM hcpcs_codes 
+              sql: `SELECT code, long_description FROM hcpcs_codes 
                     WHERE (long_description = ? OR short_description = ? OR (LENGTH(?) >= 12 AND long_description LIKE ?))
-                      AND (term_date IS NULL OR term_date = '' OR term_date >= ?)
-                    ORDER BY hcpcs DESC
+                      AND (termination_date IS NULL OR termination_date = '' OR termination_date >= ?)
+                    ORDER BY code DESC
                     LIMIT 1`,
-              args: [longDesc, shortDesc, drugPrefix, `${drugPrefix}%`, dosCompact],
+              args: [longDesc, shortDesc, drugPrefix, `${drugPrefix}%`, dosNormalized],
             });
             if ((activeMatch.rows ?? []).length > 0) {
               const oldHcpcs = proc.hcpcs;
-              proc.hcpcs = String(activeMatch.rows[0].hcpcs);
+              proc.hcpcs = String(activeMatch.rows[0].code);
               if (proc.cpt === oldHcpcs) proc.cpt = proc.hcpcs;
               proc.description = String(activeMatch.rows[0].long_description || proc.description);
               corrections.push({
@@ -323,7 +381,9 @@ export async function applyUniversalCmsRules(
                 timestamp: new Date().toISOString(),
               });
             } else {
-              blockingIssues.push(`Terminated HCPCS ${proc.hcpcs} (ended ${termDate}) has no active match in CMS HCPCS file.`);
+              blockingIssues.push(
+                `Terminated HCPCS ${proc.hcpcs} (ended ${termDate}) has no active match in CMS HCPCS file.`,
+              );
             }
           }
         }
@@ -350,8 +410,10 @@ export async function applyUniversalCmsRules(
           }
 
           if (multProc === "0" && Array.isArray(proc.modifiers)) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const had51 = proc.modifiers.some((m: any) => String(m.code) === "51");
             if (had51) {
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
               proc.modifiers = proc.modifiers.filter((m: any) => String(m.code) !== "51");
               corrections.push({
                 line: proc.line_number,
@@ -372,12 +434,17 @@ export async function applyUniversalCmsRules(
           if (/\brepair\b/.test(officialDesc) && /\bwounds?\b/.test(officialDesc)) {
             const isSimpleDoc =
               /\bsimple\b/.test(quoteLower) ||
-              (/\bsimple\s+repair\b/.test(normSource) && !/\b(deep\s+layer|fascia|muscle\s+closure|subcutaneous\s+sutures)\b/.test(normSource));
+              (/\bsimple\s+repair\b/.test(normSource) &&
+                !/\b(deep\s+layer|fascia|muscle\s+closure|subcutaneous\s+sutures)\b/.test(normSource));
             const isFaceSite = FACE_ANATOMY_RE.test(quoteLower);
             const sizeMatch = /(\d+(?:\.\d+)?)\s*cm\b/.exec(quoteLower);
             const sizeCm = sizeMatch ? parseFloat(sizeMatch[1]!) : null;
 
-            const complexityKw = isSimpleDoc ? "simple repair" : officialDesc.includes("complex") ? "complex repair" : "intermediate";
+            const complexityKw = isSimpleDoc
+              ? "simple repair"
+              : officialDesc.includes("complex")
+                ? "complex repair"
+                : "intermediate";
             const siteKw = isFaceSite ? "face" : "extremities";
 
             const dbMatch = await resolveCptByDescriptorAndSize(turso, {
@@ -430,23 +497,28 @@ export async function applyUniversalCmsRules(
 
           // 2c. Dynamic Duration Parser
           const minMatch = quoteLower.match(/\b(\d+)\s*minutes?\b/);
-          const timeRangeMatch = quoteLower.match(/(\d{1,2}):(\d{2})\s*(?:am|pm)?\s*to\s*(\d{1,2}):(\d{2})\s*(?:am|pm)?/i);
+          const timeRangeMatch = quoteLower.match(
+            /(\d{1,2}):(\d{2})\s*(?:am|pm)?\s*to\s*(\d{1,2}):(\d{2})\s*(?:am|pm)?/i,
+          );
           let documentedMins = minMatch ? parseInt(minMatch[1] ?? "0", 10) : 0;
 
           if (!documentedMins && timeRangeMatch) {
-            const startMins = parseInt(timeRangeMatch[1] ?? "0", 10) * 60 + parseInt(timeRangeMatch[2] ?? "0", 10);
-            const endMins = parseInt(timeRangeMatch[3] ?? "0", 10) * 60 + parseInt(timeRangeMatch[4] ?? "0", 10);
+            const startMins =
+              parseInt(timeRangeMatch[1] ?? "0", 10) * 60 + parseInt(timeRangeMatch[2] ?? "0", 10);
+            const endMins =
+              parseInt(timeRangeMatch[3] ?? "0", 10) * 60 + parseInt(timeRangeMatch[4] ?? "0", 10);
             if (endMins > startMins) documentedMins = endMins - startMins;
           }
 
           const isPushCode = officialDesc.includes("iv push") || officialDesc.includes("intravenous push");
           if (isPushCode && (documentedMins > 15 || quoteLower.includes("infused intravenously"))) {
             const claimAlreadyHasInitialInfusion = procedures.some(
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
               (other: any) =>
                 other !== proc &&
                 String(other.description || "").toLowerCase().includes("infusion") &&
                 String(other.description || "").toLowerCase().includes("initial") &&
-                !String(other.description || "").toLowerCase().includes("hydration")
+                !String(other.description || "").toLowerCase().includes("hydration"),
             );
 
             const isSequential =
@@ -459,7 +531,9 @@ export async function applyUniversalCmsRules(
               ? "AND LOWER(description) LIKE '%chemo%'"
               : "AND LOWER(description) NOT LIKE '%chemo%'";
             const targetPattern = isSequential ? "%iv infusion%sequential%" : "%iv infusion%initial%";
-            const altPattern = isSequential ? "%intravenous infusion%sequential%" : "%intravenous infusion%initial%";
+            const altPattern = isSequential
+              ? "%intravenous infusion%sequential%"
+              : "%intravenous infusion%initial%";
 
             const infMatch = await turso.execute({
               sql: `SELECT hcpcs, description FROM cpt_codes 
@@ -473,6 +547,7 @@ export async function applyUniversalCmsRules(
               const oldCpt = proc.cpt;
               proc.cpt = String(infMatch.rows[0].hcpcs);
               proc.description = String(infMatch.rows[0].description);
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
               proc.modifiers = (proc.modifiers || []).filter((m: any) => m.code !== "XU");
               corrections.push({
                 line: proc.line_number,
@@ -489,7 +564,7 @@ export async function applyUniversalCmsRules(
 
           if (officialDesc.includes("hydration") && documentedMins > 0 && documentedMins <= 30) {
             blockingIssues.push(
-              `CPT ${proc.cpt} (${cRow.description}): Documented hydration is ${documentedMins} mins; CPT requires 31+ minutes to bill hydration.`
+              `CPT ${proc.cpt} (${cRow.description}): Documented hydration is ${documentedMins} mins; CPT requires 31+ minutes to bill hydration.`,
             );
           }
         }
@@ -498,18 +573,19 @@ export async function applyUniversalCmsRules(
       }
     }
 
-    // 3. UNIVERSAL MUE UNIT LIMIT CHECK (via `ncci_mue_limits`)
+    // 3. UNIVERSAL MUE UNIT LIMIT CHECK
+    // Schema: ncci_mue_limits(code, max_units, mai, rationale)
     const activeCode = String(proc.cpt || proc.hcpcs || "").trim();
     try {
       const mueRes = await turso.execute({
-        sql: `SELECT mue_value, mai FROM ncci_mue_limits WHERE hcpcs = ? LIMIT 1`,
+        sql: `SELECT max_units, mai, rationale FROM ncci_mue_limits WHERE code = ? LIMIT 1`,
         args: [activeCode],
       });
       if ((mueRes.rows ?? []).length > 0) {
-        const maxUnits = Number(mueRes.rows[0].mue_value || 0);
+        const maxUnits = Number(mueRes.rows[0].max_units || 0);
         if (maxUnits > 0 && units > maxUnits) {
           blockingIssues.push(
-            `MUE Violation on ${activeCode}: Billed ${units} units, but CMS MUE daily limit is ${maxUnits}.`
+            `MUE Violation on ${activeCode}: Billed ${units} units, but CMS MUE daily limit is ${maxUnits}.`,
           );
         }
       }
@@ -519,7 +595,11 @@ export async function applyUniversalCmsRules(
   }
 
   // 4. UNIVERSAL NCCI PTP PAIRWISE BUNDLING & UNNECESSARY MODIFIER 59/XS/XU STRIPPING
-  const activeCodes = procedures.map((p: any) => String(p.cpt || p.hcpcs || "").trim()).filter(Boolean);
+  // Schema: ncci_ptp_edits(column_1, column_2, modifier, rationale)
+  const activeCodes = procedures
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    .map((p: any) => String(p.cpt || p.hcpcs || "").trim())
+    .filter(Boolean);
   const bundledColumn2Set = new Set<string>();
 
   for (let i = 0; i < activeCodes.length; i++) {
@@ -528,28 +608,31 @@ export async function applyUniversalCmsRules(
       const c2 = activeCodes[j];
       try {
         const ptpRes = await turso.execute({
-          sql: `SELECT column_1, column_2, modifier_ind FROM ncci_ptp_edits 
+          sql: `SELECT column_1, column_2, modifier, rationale FROM ncci_ptp_edits 
                 WHERE ((column_1 = ? AND column_2 = ?) OR (column_1 = ? AND column_2 = ?))
-                  AND (deletion_date IS NULL OR deletion_date = '' OR deletion_date > ?)
                 LIMIT 1`,
-          args: [c1, c2, c2, c1, dosCompact],
+          args: [c1, c2, c2, c1],
         });
         if ((ptpRes.rows ?? []).length > 0) {
-          const modInd = String(ptpRes.rows[0].modifier_ind || "");
-          const col2Code = String(ptpRes.rows[0].column_2 || "");
+          const modInd = String(ptpRes.rows[0].modifier || "").trim();
+          const col2Code = String(ptpRes.rows[0].column_2 || "").trim();
+          if (modInd === "9") continue;
+
           bundledColumn2Set.add(col2Code);
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const col2Proc = procedures.find((p: any) => (p.cpt || p.hcpcs) === col2Code);
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const hasUnbundleMod = (col2Proc?.modifiers || []).some((m: any) =>
-            ["59", "XE", "XS", "XP", "XU", "25", "57"].includes(String(m.code))
+            ["59", "XE", "XS", "XP", "XU", "25", "57"].includes(String(m.code)),
           );
 
           if (modInd === "0") {
             blockingIssues.push(
-              `NCCI PTP Conflict (Indicator 0): ${col2Code} is permanently bundled into ${ptpRes.rows[0].column_1} and cannot be unbundled.`
+              `NCCI PTP Conflict (Indicator 0): ${col2Code} is permanently bundled into ${ptpRes.rows[0].column_1} and cannot be unbundled.`,
             );
           } else if (modInd === "1" && !hasUnbundleMod) {
             blockingIssues.push(
-              `NCCI PTP Conflict (Indicator 1): ${col2Code} bundles into ${ptpRes.rows[0].column_1}; requires distinct modifier (59/XE/XS/XP/XU/25) if clinically distinct.`
+              `NCCI PTP Conflict (Indicator 1): ${col2Code} bundles into ${ptpRes.rows[0].column_1}; requires distinct modifier (59/XE/XS/XP/XU/25) if clinically distinct.`,
             );
           }
         }
@@ -562,8 +645,10 @@ export async function applyUniversalCmsRules(
   for (const proc of procedures) {
     const code = String(proc.cpt || proc.hcpcs || "").trim();
     const mods = Array.isArray(proc.modifiers) ? proc.modifiers : [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const has59 = mods.some((m: any) => ["59", "XS", "XU"].includes(String(m.code)));
     if (has59 && !bundledColumn2Set.has(code)) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       proc.modifiers = mods.filter((m: any) => !["59", "XS", "XU"].includes(String(m.code)));
       corrections.push({
         line: proc.line_number,
