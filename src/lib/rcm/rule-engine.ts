@@ -93,7 +93,7 @@ export function enforceJointSizeRules(
   }
 }
 
-// ------------------------------------------------------------------ 2.2 Lesion Excision Size + Pathology-Pending Rule (Inclusive Upper Bounds)
+// ------------------------------------------------------------------ 2.2 Lesion Excision Size + Pathology-Pending Rule
 const BENIGN_LESION_BANDS: Array<{ maxCm: number; code: string }> = [
   { maxCm: 0.5, code: "11400" },
   { maxCm: 1.0, code: "11401" },
@@ -262,7 +262,7 @@ export function enforceLacerationRepairRules(
   }
 }
 
-// ------------------------------------------------------------------ 3.1 - 3.5 Universal Modifier & Laterality Rules
+// ------------------------------------------------------------------ 3.1 - 3.6 Universal Modifier, Global Return-to-OR & Laterality Rules
 const ANY_EM_RE = /^99(2\d\d|[34]\d\d)$/;
 
 export function enforceUniversalModifiers(
@@ -290,7 +290,39 @@ export function enforceUniversalModifiers(
   const emLines = procedures.filter((p) => ANY_EM_RE.test(s(p["cpt"])));
   const nonEmLines = procedures.filter((p) => !ANY_EM_RE.test(s(p["cpt"])) && s(p["cpt"]));
 
-  // 1. Strip Modifier 51 from all excluded code families (907xx, 904xx, 963xx, 992xx, 993xx, labs, mult_proc='0')
+  // 0. Global Surgical Period Return-to-OR Rule (Modifier 78 vs 79):
+  // When a surgical procedure is performed during a prior surgery's global period ("90-day global", "post-op", "days ago")
+  // and the record documents "return to OR" / "return to operating room" for a related complication, append Modifier 78.
+  const inGlobalPeriod =
+    /\b(\d{1,2}[- ]day\s+global|post[- ]op(?:erative)?|days?\s+ago\b.*\b(?:surgery|appendectomy|cholecystectomy|arthroplasty|repair|resection))\b/i.test(
+      norm,
+    );
+  const returnToOr = /\breturn(?:ed|ing)?\s+to\s+(?:the\s+)?(?:operating\s+room|\bOR\b)\b/i.test(sourceNote);
+  if (inGlobalPeriod && returnToOr && nonEmLines.length > 0) {
+    const targetSurgery = nonEmLines[0]!;
+    const surgCode = s(targetSurgery["cpt"]).toUpperCase();
+    if (!hasMod(targetSurgery, "78") && !hasMod(targetSurgery, "79")) {
+      // Remove any inappropriate Mod 24 / 25 / 57 on the surgical line
+      for (const bad of ["24", "25", "57"]) {
+        if (hasMod(targetSurgery, bad)) removeMod(targetSurgery, bad);
+      }
+      addMod(
+        targetSurgery,
+        "78",
+        "Unplanned return to the operating/procedure room by the same physician following initial procedure for a related complication during the postoperative global period.",
+      );
+      logCorrection(corrections, {
+        line: Number(targetSurgery["line_number"]) || 1,
+        code: `${surgCode}-78`,
+        before: surgCode,
+        after: `${surgCode}-78`,
+        rule_ref: "AMA CPT / CMS Global Surgical Package Rule (Modifier 78 Return to OR)",
+        reason: `Appended Modifier 78 to ${surgCode} for unplanned return to operating room during global postoperative period.`,
+      });
+    }
+  }
+
+  // 1. Strip Modifier 51 from all excluded code families
   for (const proc of procedures) {
     const code = s(proc["cpt"]).toUpperCase();
     const isExcluded =
@@ -308,7 +340,7 @@ export function enforceUniversalModifiers(
     }
   }
 
-  // 2. Modifier 57 (Decision for major 90-day surgery) vs Modifier 25 (Separate E/M with minor procedure)
+  // 2. Modifier 57 vs Modifier 25 on E/M lines
   const hasMajorSurgery = nonEmLines.some(
     (p) => cptMetaMap[s(p["cpt"])]?.glob_days === "090" || /^4756[23]$|^2988[0-2]$/.test(s(p["cpt"])),
   );
@@ -316,7 +348,7 @@ export function enforceUniversalModifiers(
     /\b(decision\s+(?:to\s+proceed|for\s+surgery)|scheduled\s+for\s+(?:tomorrow|surgery)|emergent\s+cholecystectomy|urgent\s+surgery)\b/i.test(
       norm,
     );
-  const isPostOp = /\b(post[- ]op(?:erative)?\s+visit|global\s+period\s+follow[- ]up)\b/i.test(norm);
+  const isPostOp = /\b(post[- ]op(?:erative)?\s+(?:visit|wound\s+check)|global\s+period\s+follow[- ]up)\b/i.test(norm);
 
   for (const em of emLines) {
     const emCode = s(em["cpt"]);
@@ -332,7 +364,7 @@ export function enforceUniversalModifiers(
           reason: "Appended Modifier 57 for E/M resulting in decision for major surgery.",
         });
       }
-    } else if (nonEmLines.length > 0 && !hasMod(em, "25") && !hasMod(em, "57")) {
+    } else if (nonEmLines.length > 0 && !hasMod(em, "25") && !hasMod(em, "57") && !isPostOp) {
       addMod(em, "25", "Significant, separately identifiable E/M service on the same day as a procedure.");
       logCorrection(corrections, {
         line: Number(em["line_number"]) || 1,
@@ -345,34 +377,36 @@ export function enforceUniversalModifiers(
     }
   }
 
-  // 3. Never allow Mod 25 or Mod 57 on non-E/M procedure lines
+  // 3. Never allow Mod 24, 25, or 57 on non-E/M procedure lines
   for (const proc of nonEmLines) {
     const code = s(proc["cpt"]);
     const mods = Array.isArray(proc["modifiers"]) ? proc["modifiers"] : [];
-    const badMods = mods.filter((m) => ["25", "57"].includes(s(isRec(m) ? m["code"] : m).toUpperCase()));
+    const badMods = mods.filter((m) => ["24", "25", "57"].includes(s(isRec(m) ? m["code"] : m).toUpperCase()));
     if (badMods.length > 0) {
       proc["modifiers"] = mods.filter(
-        (m) => !["25", "57"].includes(s(isRec(m) ? m["code"] : m).toUpperCase()),
+        (m) => !["24", "25", "57"].includes(s(isRec(m) ? m["code"] : m).toUpperCase()),
       );
       logCorrection(corrections, {
         line: Number(proc["line_number"]) || 1,
         code,
-        before: `${code}-25/57`,
+        before: `${code}-24/25/57`,
         after: code,
-        rule_ref: "CPT Modifier 25/57 Scope Rule",
-        reason: "Removed E/M-only modifier (25/57) erroneously placed on a procedure line.",
+        rule_ref: "CPT Modifier 24/25/57 Scope Rule",
+        reason: "Removed E/M-only modifier (24/25/57) erroneously placed on a surgical procedure line.",
       });
     }
   }
 
-  // 4. Modifier 51: Sort eligible surgical procedures by Work RVU descending -> primary has NO 51, secondary gets 51
+  // 4. Modifier 51: Sort eligible surgical procedures by Work RVU descending
   const surgicalCandidates = nonEmLines.filter((p) => {
     const code = s(p["cpt"]).toUpperCase();
     return (
       !MODIFIER_51_EXCLUDED_RE.test(code) &&
       cptMetaMap[code]?.mult_proc !== "0" &&
       !hasMod(p, "50") &&
-      !hasMod(p, "59")
+      !hasMod(p, "59") &&
+      !hasMod(p, "78") &&
+      !hasMod(p, "79")
     );
   });
 
@@ -381,7 +415,6 @@ export function enforceUniversalModifiers(
       (a, b) => (cptMetaMap[s(b["cpt"]).toUpperCase()]?.work_rvu ?? 0) - (cptMetaMap[s(a["cpt"]).toUpperCase()]?.work_rvu ?? 0),
     );
 
-    // Highest-RVU primary procedure must NEVER have Modifier 51
     const primaryProc = ranked[0]!;
     const primaryCode = s(primaryProc["cpt"]).toUpperCase();
     if (hasMod(primaryProc, "51")) {
@@ -396,7 +429,6 @@ export function enforceUniversalModifiers(
       });
     }
 
-    // Secondary lower-RVU surgical procedures receive Modifier 51
     for (let i = 1; i < ranked.length; i++) {
       const sec = ranked[i]!;
       const secCode = s(sec["cpt"]).toUpperCase();
