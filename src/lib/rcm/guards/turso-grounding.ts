@@ -24,6 +24,16 @@ export interface DatabaseCodingPackage {
 // Expands 28-character CMS PFS short abbreviations into full, human-readable AMA CPT descriptors
 export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string): string {
   const desc = rawDesc.trim();
+  const code = hcpcs.trim().toUpperCase();
+
+  // Critical care (99291-99292)
+  if (code === "99291" || /^Critical\s+care\s+first\s+hour$/i.test(desc)) {
+    return "Critical care, evaluation and management of the critically ill or critically injured patient; first 30-74 minutes";
+  }
+  if (code === "99292" || /^Critical\s+care\s+addl\s+30\s*min$/i.test(desc)) {
+    return "Critical care, evaluation and management of the critically ill or critically injured patient; each additional 30 minutes (List separately in addition to code for primary service)";
+  }
+
   if (!desc) return desc;
 
   // Repair codes (12001-12057)
@@ -31,7 +41,7 @@ export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string): string
   if (rprMatch) {
     const siteRaw = rprMatch[1]!.toLowerCase();
     const range = rprMatch[2]!.replace("-", " cm to ") + " cm";
-    const isSimple = /^120[01]/.test(hcpcs);
+    const isSimple = /^120[01]/.test(code);
     const complexity = isSimple ? "Simple repair of superficial wounds of" : "Intermediate repair of wounds of";
     const site = siteRaw.includes("f/e/e/n/l/m")
       ? "face, ears, eyelids, nose, lips and/or mucous membranes"
@@ -99,6 +109,10 @@ function expandClinicalSynonyms(phrase: string): string[][] {
   const low = phrase.toLowerCase();
   const queries: string[][] = [];
 
+  if (/\b(critical\s+care|icu)\b/.test(low)) {
+    queries.push(["critical care"]);
+  }
+
   if (/\b(laceration|wound|closure|repair|suture)\b/.test(low)) {
     const comp = /\bcomplex\b/.test(low)
       ? "complex repair"
@@ -153,6 +167,36 @@ function expandClinicalSynonyms(phrase: string): string[][] {
   return queries;
 }
 
+/** Maps everyday clinical wording (e.g. AKI, septic shock, UTI) to official ICD-10-CM terminology. */
+function expandIcdSearchTerms(phrase: string): string[][] {
+  const low = phrase.toLowerCase();
+  const termSets: string[][] = [];
+
+  if (/\b(sepsis|septic\s+shock|severe\s+sepsis)\b/.test(low)) {
+    termSets.push(["sepsis", "unspecified organism"]);
+    termSets.push(["severe sepsis"]);
+  }
+  if (/\b(urinary\s+tract\s+infection|\buti\b|urinary\s+tract)\b/.test(low)) {
+    termSets.push(["urinary tract infection"]);
+  }
+  if (/\b(acute\s+kidney\s+injury|\baki\b|acute\s+renal\s+failure)\b/.test(low)) {
+    termSets.push(["acute kidney failure"]);
+  }
+  if (/\b(acute\s+respiratory\s+failure)\b/.test(low)) {
+    termSets.push(["acute respiratory failure"]);
+  }
+
+  const tokens = extractClinicalTokens(phrase);
+  if (tokens.length > 0) {
+    const searchTerms = [...tokens.slice(0, 2)];
+    if (/\bforehead\b/i.test(phrase)) searchTerms[0] = "other part of head";
+    if (/\blaceration\b/i.test(phrase) && !searchTerms.includes("laceration")) searchTerms.push("laceration");
+    termSets.push(searchTerms);
+  }
+
+  return termSets;
+}
+
 export async function retrieveCodingPackageFromTurso(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   turso: any,
@@ -178,6 +222,14 @@ export async function retrieveCodingPackageFromTurso(
     else if (d && typeof d === "object") {
       const rec = d as Record<string, unknown>;
       const txt = String(rec["description"] || rec["condition"] || rec["name"] || rec["icd10_description"] || "").trim();
+      if (txt) conditionPhrases.push(txt);
+    }
+  }
+  const assessment = Array.isArray(ex["assessment"]) ? ex["assessment"] : [];
+  for (const a of assessment) {
+    if (a && typeof a === "object") {
+      const rec = a as Record<string, unknown>;
+      const txt = String(rec["problem"] || rec["evidence_quote"] || "").trim();
       if (txt) conditionPhrases.push(txt);
     }
   }
@@ -211,6 +263,9 @@ export async function retrieveCodingPackageFromTurso(
       }
     }
   }
+  if (/\bcritical\s+care\b/.test(noteLower)) {
+    procedurePhrases.push("critical care");
+  }
   procedurePhrases.push(
     /\bnew\s+patient\b/.test(noteLower) ? "office or other outpatient visit new patient" : "office or other outpatient visit established patient",
   );
@@ -221,37 +276,33 @@ export async function retrieveCodingPackageFromTurso(
   }
 
   const icdMap = new Map<string, GroundedIcdCandidate>();
-  for (const phrase of conditionPhrases.slice(0, 10)) {
-    const tokens = extractClinicalTokens(phrase);
-    if (tokens.length === 0) continue;
+  for (const phrase of conditionPhrases.slice(0, 14)) {
+    for (const searchTerms of expandIcdSearchTerms(phrase)) {
+      if (searchTerms.length === 0) continue;
+      const clauses = searchTerms.map(() => `LOWER(long_description) LIKE ?`).join(" AND ");
+      const args = searchTerms.map((t) => `%${t}%`);
 
-    const searchTerms = [...tokens.slice(0, 2)];
-    if (/\bforehead\b/i.test(phrase)) searchTerms[0] = "other part of head";
-    if (/\blaceration\b/i.test(phrase) && !searchTerms.includes("laceration")) searchTerms.push("laceration");
-
-    const clauses = searchTerms.map(() => `LOWER(long_description) LIKE ?`).join(" AND ");
-    const args = searchTerms.map((t) => `%${t}%`);
-
-    try {
-      const res = await turso.execute({
-        sql: `SELECT code, long_description FROM icd10_codes
-              WHERE ${clauses}
-                AND is_billable = 1
-              ORDER BY code ASC LIMIT 12`,
-        args,
-      });
-      for (const row of res.rows ?? []) {
-        const code = String(row.code ?? "");
-        const desc = String(row.long_description ?? "");
-        const dLow = desc.toLowerCase();
-        if (!code || icdMap.has(code)) continue;
-        if (dLow.includes("subsequent encounter") && !noteLower.includes("subsequent")) continue;
-        if (dLow.includes("sequela") && !noteLower.includes("sequela")) continue;
-        if (dLow.includes("unspecified open wound") && noteLower.includes("laceration")) continue;
-        if (dLow.includes("with foreign body") && !noteLower.includes("foreign body")) continue;
-        icdMap.set(code, { code, description: desc });
-      }
-    } catch { /* ignore */ }
+      try {
+        const res = await turso.execute({
+          sql: `SELECT code, long_description FROM icd10_codes
+                WHERE ${clauses}
+                  AND is_billable = 1
+                ORDER BY code ASC LIMIT 12`,
+          args,
+        });
+        for (const row of res.rows ?? []) {
+          const code = String(row.code ?? "");
+          const desc = String(row.long_description ?? "");
+          const dLow = desc.toLowerCase();
+          if (!code || icdMap.has(code)) continue;
+          if (dLow.includes("subsequent encounter") && !noteLower.includes("subsequent")) continue;
+          if (dLow.includes("sequela") && !noteLower.includes("sequela")) continue;
+          if (dLow.includes("unspecified open wound") && noteLower.includes("laceration")) continue;
+          if (dLow.includes("with foreign body") && !noteLower.includes("foreign body")) continue;
+          icdMap.set(code, { code, description: desc });
+        }
+      } catch { /* ignore */ }
+    }
   }
 
   const cptMap = new Map<string, GroundedCptMeta>();
@@ -287,7 +338,7 @@ export async function retrieveCodingPackageFromTurso(
     }
   }
 
-  const icdList = [...icdMap.values()].slice(0, 25);
+  const icdList = [...icdMap.values()].slice(0, 30);
   const cptList = [...cptMap.values()].slice(0, 25);
   const candidateCodes = cptList.map((c) => c.hcpcs);
 
