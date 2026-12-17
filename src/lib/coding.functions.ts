@@ -8,6 +8,7 @@ import { filterCodingReferences, formatCodingReferences } from "./code-reference
 import { addClinicalContext } from "./clinical-context";
 import { applyPrivacy, buildRcmSummary } from "./rcm/pipeline.server";
 import { autoCorrectEm, finalizeReport, stampDocumentedMdm } from "./rcm/claim-review";
+import { resolveFirstPassEmFromText } from "./rcm/rcm-checks";
 import { applyClaimCorrections } from "./rcm/claim-corrections";
 import { applyCoverageRepoints } from "./rcm/coverage";
 import { lookupMemory, memoryPromptHint, partsFromCase } from "./rcm/memory.server";
@@ -35,7 +36,15 @@ type ComplianceValidation = {
   required_changes?: string[];
   corrected_report?: Record<string, unknown> | null;
 };
-
+function buildExplicitMdmPromptHint(recordText: string, extracted: unknown, pos?: string | null): string {
+  const resolved = resolveFirstPassEmFromText({
+    recordText,
+    extracted,
+    ...(pos ? { placeOfService: pos } : {}),
+  });
+  if (!resolved) return "";
+  return `\nEXPLICIT PROVIDER MDM RULE (MANDATORY FIRST-PASS SELECTION): The clinical record explicitly documents ${resolved.mdm.toUpperCase()} complexity MDM (${resolved.category.replace(/_/g, " ")}). Select CPT ${resolved.code} on the first pass (do NOT downcode to a lower E/M level).`;
+}
 async function promptFor(key: "extraction" | "orchestrator" | "validation", fallback: string): Promise<string> {
   try {
     return (await getRules()).prompts[key] ?? fallback;
@@ -329,6 +338,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
       ? await retrieveCodingPackageFromTurso(turso, fullRawText, extractedJson)
       : { formatted_prompt_block: "" };
 
+        const explicitEmHint = buildExplicitMdmPromptHint(fullRawText, extractedJson, ctxParts.pos);
     const rawReport = await callAIJson<CodingReport>({
       model: MODEL,
       temperature: 0.1,
@@ -336,10 +346,11 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
         { role: "system", content: await promptFor("orchestrator", CODING_ORCHESTRATOR_PROMPT) },
         {
           role: "user",
-          content: `CASE SPECIALTY: ${caseRow?.specialty ?? "unspecified"}\nCASE PAYER: ${caseRow?.payer ?? "not specified — infer the payer from the record's insurance data and state which ruleset you applied"}\nTODAY'S DATE: ${new Date().toISOString().slice(0, 10)}\nCODING SETTING RULE: ${/^(21|51|61)$/.test((ctxParts.pos ?? "").replace(/\D/g, "")) ? "facility/inpatient (uncertain diagnoses may be coded per Section II.H/III.C)" : "professional/outpatient (never code probable/suspected/rule-out diagnoses; code signs/symptoms instead - Section IV.H)"}${memoryPromptHint(ctxMemory.rows)}\n\n${dbPackage.formatted_prompt_block ? dbPackage.formatted_prompt_block + "\n\n" : ""}EXTRACTED CLINICAL DATA (JSON, de-identified):\n${JSON.stringify(extractedDeid, null, 2)}\n\nORIGINAL RECORD TEXT (de-identified, for evidence quotes):\n${aiText.slice(0, 200_000)}`,
+          content: `CASE SPECIALTY: ${caseRow?.specialty ?? "unspecified"}\nCASE PAYER: ${caseRow?.payer ?? "not specified — infer the payer from the record's insurance data and state which ruleset you applied"}\nTODAY'S DATE: ${new Date().toISOString().slice(0, 10)}\nCODING SETTING RULE: ${/^(21|51|61)$/.test((ctxParts.pos ?? "").replace(/\D/g, "")) ? "facility/inpatient (uncertain diagnoses may be coded per Section II.H/III.C)" : "professional/outpatient (never code probable/suspected/rule-out diagnoses; code signs/symptoms instead - Section IV.H)"}${explicitEmHint}${memoryPromptHint(ctxMemory.rows)}\n\n${dbPackage.formatted_prompt_block ? dbPackage.formatted_prompt_block + "\n\n" : ""}EXTRACTED CLINICAL DATA (JSON, de-identified):\n${JSON.stringify(extractedDeid, null, 2)}\n\nORIGINAL RECORD TEXT (de-identified, for evidence quotes):\n${aiText.slice(0, 200_000)}`,
         },
       ],
     });
+
 
     const rawFixed = applyClaimCorrections(rawReport as never, aiText).report;
     const report = privacy.restore(rawFixed);
@@ -397,12 +408,22 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     });
     if (emFix.change) rcm_summary.em_auto_corrected = emFix.change;
     let baseFinalReport = { ...finalizeReport(finalReport as never, validation, rcm_summary.review, fullText), rcm_summary } as Record<string, unknown>;
-    if (turso) {
+       if (turso) {
       baseFinalReport = await runFinalClaimGate(turso, fullText, baseFinalReport, {
         dosList: dosTrue ? [dosTrue] : [],
         payer: caseRow?.payer ?? null,
       });
+      const gateScores = (baseFinalReport["validation_result"] as { scores?: { clean_claim?: number; coding_accuracy?: number; documentation?: number } } | undefined)?.scores;
+      if (gateScores && baseFinalReport["rcm_summary"] && typeof baseFinalReport["rcm_summary"] === "object") {
+        const sum = baseFinalReport["rcm_summary"] as { scores?: Record<string, unknown> };
+        if (sum.scores) {
+          sum.scores.overall = gateScores.clean_claim ?? sum.scores.overall;
+          sum.scores.coding_accuracy = gateScores.coding_accuracy ?? sum.scores.coding_accuracy;
+          sum.scores.documentation = gateScores.documentation ?? sum.scores.documentation;
+        }
+      }
     }
+
     const storedReport = baseFinalReport as never;
     const repFinal = finalReport as unknown as CodingReport;
     await privacy.persist();
@@ -486,6 +507,7 @@ export const recodeFromChat = createServerFn({ method: "POST" })
     type CodingReport = { overall_confidence?: string; documentation_gaps?: unknown; validation?: unknown };
     const privacy = await applyPrivacy(context.supabase, context.userId, data.caseId, combined);
     const aiText = privacy.deidText;
+        const explicitRecodeEmHint = buildExplicitMdmPromptHint(fullRawText, extracted, null);
     const rawReport = await callAIJson<CodingReport>({
       model: MODEL,
       temperature: 0.1,
@@ -496,7 +518,7 @@ export const recodeFromChat = createServerFn({ method: "POST" })
           content: `You are updating an existing coding report using coder feedback from the case chat. Apply the coder's corrections/instructions where they are clinically valid, and re-verify against the record. Return the FINAL updated coding report JSON only.
 
 CASE PAYER: ${casePayer ?? "not specified — infer the payer from the record's insurance data and state which ruleset you applied"}
-TODAY'S DATE: ${new Date().toISOString().slice(0, 10)}
+TODAY'S DATE: ${new Date().toISOString().slice(0, 10)}${explicitRecodeEmHint}
 
 CHAT TRANSCRIPT (coder ↔ assistant):
 ${chatTranscript ? privacy.scrub(chatTranscript) : "(no chat yet)"}
@@ -512,6 +534,7 @@ ${aiText.slice(0, 120_000)}`,
         },
       ],
     });
+
 
     const rawFixed = applyClaimCorrections(rawReport as never, aiText).report;
     const report = privacy.restore(rawFixed);
@@ -552,13 +575,23 @@ ${aiText.slice(0, 120_000)}`,
     });
     if (emFix.change) rcm_summary.em_auto_corrected = emFix.change;
     let storedReport = { ...finalizeReport(finalReport as never, validation, rcm_summary.review, fullText), rcm_summary } as Record<string, unknown>;
-    const turso = await getTurso().catch(() => null);
+        const turso = await getTurso().catch(() => null);
     if (turso) {
       storedReport = await runFinalClaimGate(turso, fullText, storedReport, {
         dosList: dosTrue ? [dosTrue] : [],
         payer: casePayer,
       });
+      const gateScores = (storedReport["validation_result"] as { scores?: { clean_claim?: number; coding_accuracy?: number; documentation?: number } } | undefined)?.scores;
+      if (gateScores && storedReport["rcm_summary"] && typeof storedReport["rcm_summary"] === "object") {
+        const sum = storedReport["rcm_summary"] as { scores?: Record<string, unknown> };
+        if (sum.scores) {
+          sum.scores.overall = gateScores.clean_claim ?? sum.scores.overall;
+          sum.scores.coding_accuracy = gateScores.coding_accuracy ?? sum.scores.coding_accuracy;
+          sum.scores.documentation = gateScores.documentation ?? sum.scores.documentation;
+        }
+      }
     }
+
     await privacy.persist();
     const repFinal = finalReport as unknown as CodingReport;
 
