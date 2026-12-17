@@ -7,7 +7,7 @@ type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
 const s = (v: unknown) => (v == null ? "" : String(v).trim());
 
-export type ReviewArea = "modifier" | "em_level" | "pointer" | "g2211" | "clia" | "ecg" | "global" | "missed_charge" | "evidence";
+export type ReviewArea = "modifier" | "em_level" | "pointer" | "g2211" | "clia" | "ecg" | "global" | "missed_charge" | "evidence" | "stale_text";
 export type ReviewFinding = { severity: "error" | "warning" | "info"; area: ReviewArea; code?: string; message: string; suggestion?: string };
 export type ReviewVerdict = "READY_TO_BILL" | "FIX_FIRST";
 export type ClaimReview = { verdict: ReviewVerdict; reasons: string[]; findings: ReviewFinding[]; queries: PhysicianQuery[] };
@@ -162,7 +162,30 @@ export function verifyEvidenceQuotes(report: Rec, recordText: string): ReviewFin
   }
   return out;
 }
-
+// Paste right below verifyEvidenceQuotes():
+export function checkStaleReasoningCodes(report: Rec): ReviewFinding[] {
+  const out: ReviewFinding[] = [];
+  const procs = (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec);
+  const emittedSet = new Set(procs.map((p) => s(p["cpt"] || p["hcpcs"]).toUpperCase()).filter(Boolean));
+  for (let i = 0; i < procs.length; i++) {
+    const p = procs[i]!;
+    const emitted = s(p["cpt"] || p["hcpcs"]).toUpperCase();
+    if (!emitted) continue;
+    const mentioned = s(p["reasoning"]).match(/\b\d{5}\b/g) ?? [];
+    for (const found of mentioned) {
+      if (found !== emitted && !emittedSet.has(found)) {
+        out.push({
+          severity: "error",
+          area: "stale_text",
+          code: emitted,
+          message: `Line ${i + 1} (${emitted}) reasoning contains stale CPT reference ${found}.`,
+          suggestion: `Regenerate line ${i + 1} reasoning so it matches emitted code ${emitted}.`,
+        });
+      }
+    }
+  }
+  return out;
+}
 // ------------------------------------------------------------------ G2211 / Medicare visit complexity add-on
 const PREVENTIVE_OTHER = /^(G0438|G0439|G0402|G0008|G0009|G0010|9047[1-4]|9046[01]|9039\d|9065\d|9066\d|9067\d|9068\d|9069\d|99381|99382|99383|99384|99385|99386|99387|99391|99392|99393|99394|99395|99396|99397)$/;
 
@@ -369,6 +392,7 @@ export function reviewClaim(a: ReviewInput): ClaimReview {
     ...checkPointers(a.report),
     ...checkDxCoverage(a.report),
     ...verifyEvidenceQuotes(a.report, a.recordText),
+    ...checkStaleReasoningCodes(a.report),
     ...(emHold ? [emHold.finding] : []),
     ...checkG2211(a.report, a.payer, a.recordText, a.extracted),
     ...checkClia(a.report, a.recordText),
@@ -420,11 +444,25 @@ export function emHeldByProviderStatement(report: Rec, extracted: unknown, recor
   return { code: r.reportedCode, stated, computed: r.em.recommended.code };
 }
 
+function rewriteReasoningForCode(reasoning: string, oldCode: string, newCode: string, reasonText: string): string {
+  const raw = String(reasoning || "").trim();
+  if (!raw) return reasonText;
+  let cleaned = raw
+    .replace(new RegExp(`\\b${oldCode}(?:-\\d{2})?\\b`, "g"), newCode)
+    .replace(/\b99(2(0[2-5]|1[1-5]|2[1-3]|3[1-3]|8[1-5]))\b/g, newCode);
+  if (/^9920[2-5]$/.test(newCode)) {
+    cleaned = cleaned.replace(/\bestablished\s+patient\b/gi, "new patient");
+  } else if (/^9921[2-5]$/.test(newCode)) {
+    cleaned = cleaned.replace(/\bnew\s+patient\b/gi, "established patient");
+  }
+  return `${cleaned} ${reasonText}`.trim();
+}
+
 export function autoCorrectEm(report: Rec, extracted: unknown, medicare?: boolean, recordText = ""): { report: Rec; change: { from: string; to: string; reason: string } | null } {
   if (recordText && emHeldByProviderStatement(report, extracted, recordText, medicare)) {
     return { report, change: null };
   }
-  const r = computeReportEm(report, extracted, medicare);
+  const r = computeReportEm(report, extracted, medicare, recordText);
   if (!r) return { report, change: null };
 
   const mi = isRec(extracted) && isRec(extracted["mdm_inputs"]) ? (extracted["mdm_inputs"] as Rec) : {};
@@ -446,10 +484,17 @@ export function autoCorrectEm(report: Rec, extracted: unknown, medicare?: boolea
   const next = procs.map((p, i) => {
     if (i !== r.lineIndex || !isRec(p)) return p;
     const field = s(p["cpt"]) ? "cpt" : "hcpcs";
-    return { ...p, [field]: to, description: undefined, reasoning: `${s(p["reasoning"])} ${reasonText}`.trim(), auto_corrected_from: r.reportedCode };
+    return {
+      ...p,
+      [field]: to,
+      description: undefined,
+      reasoning: rewriteReasoningForCode(s(p["reasoning"]), r.reportedCode, to, reasonText),
+      auto_corrected_from: r.reportedCode,
+    };
   });
   return { report: { ...report, procedures: next }, change: { from: r.reportedCode, to, reason: reasonText } };
 }
+
 
 
 // ------------------------------------------------------------------ clean the AI validation block
