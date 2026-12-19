@@ -15,9 +15,17 @@ export const Route = createFileRoute("/_authenticated/admin")({
   head: () => ({
     meta: [
       { title: "Administration — ZenPro Coding" },
-      { name: "description", content: "Manage user approvals, practice access, and provider integrations for ZenPro Coding." },
+      {
+        name: "description",
+        content:
+          "Manage user approvals, practice access, and provider integrations for ZenPro Coding.",
+      },
       { property: "og:title", content: "Administration — ZenPro Coding" },
-      { property: "og:description", content: "Manage user approvals, practice access, and provider integrations for ZenPro Coding." },
+      {
+        property: "og:description",
+        content:
+          "Manage user approvals, practice access, and provider integrations for ZenPro Coding.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
       { name: "robots", content: "noindex" },
@@ -76,11 +84,13 @@ function AdminPage() {
       if (r.practice) memberCounts[r.practice] = (memberCounts[r.practice] ?? 0) + 1;
     }
     setPractices(
-      ((practicesRes.data as { name: string; share_within_practice: boolean }[]) ?? []).map((p) => ({
-        ...p,
-        members: memberCounts[p.name] ?? 0,
-        cases: 0,
-      })),
+      ((practicesRes.data as { name: string; share_within_practice: boolean }[]) ?? []).map(
+        (p) => ({
+          ...p,
+          members: memberCounts[p.name] ?? 0,
+          cases: 0,
+        }),
+      ),
     );
     setLoading(false);
   }, []);
@@ -105,7 +115,10 @@ function AdminPage() {
   const setPractice = async (id: string) => {
     const value = (practiceDrafts[id] ?? "").trim();
     setSavingPractice(id);
-    const { error } = await supabase.from("profiles").update({ practice: value || null }).eq("id", id);
+    const { error } = await supabase
+      .from("profiles")
+      .update({ practice: value || null })
+      .eq("id", id);
     setSavingPractice(null);
     if (error) {
       toast.error(error.message);
@@ -156,7 +169,9 @@ function AdminPage() {
         <div className="pt-2">
           <h2 className="text-lg font-semibold">Integrations &amp; API keys</h2>
           <p className="text-sm text-muted-foreground">
-            Manage free Gemini / Jina / UMLS / openFDA keys (auto-rotation on rate limits), upload upgrade packs (.zip), test the free CMS/NLM/FDA APIs and configure your Turso CMS database.
+            Manage free Gemini / Jina / UMLS / openFDA keys (auto-rotation on rate limits), upload
+            upgrade packs (.zip), test the free CMS/NLM/FDA APIs and configure your Turso CMS
+            database.
           </p>
         </div>
         <AdminIntegrations />
@@ -172,7 +187,8 @@ function AdminPage() {
               <p className="text-sm text-muted-foreground">Loading…</p>
             ) : practices.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                No practices yet — they appear when users sign up with a practice name or you assign one below.
+                No practices yet — they appear when users sign up with a practice name or you assign
+                one below.
               </p>
             ) : (
               <ul className="divide-y">
@@ -186,7 +202,9 @@ function AdminPage() {
                     </div>
                     <div className="flex items-center gap-3">
                       <span className="text-xs text-muted-foreground">
-                        {p.share_within_practice ? "Members see shared cases" : "Data separate per user"}
+                        {p.share_within_practice
+                          ? "Members see shared cases"
+                          : "Data separate per user"}
                       </span>
                       <Switch
                         checked={p.share_within_practice}
@@ -199,8 +217,8 @@ function AdminPage() {
               </ul>
             )}
             <p className="mt-3 text-xs text-muted-foreground">
-              Sharing is off by default: every user sees only their own cases. When enabled, members of the
-              same practice can view (not edit) each other's cases, reports and documents.
+              Sharing is off by default: every user sees only their own cases. When enabled, members
+              of the same practice can view (not edit) each other's cases, reports and documents.
             </p>
           </CardContent>
         </Card>

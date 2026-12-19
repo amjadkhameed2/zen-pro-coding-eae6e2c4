@@ -8,12 +8,32 @@ import { runCodingPipeline } from "@/lib/coding.functions";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { StatusBadge } from "@/components/StatusBadge";
+import { folderPath, type FolderCase } from "@/lib/patient-folders";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { PAYER_OPTIONS } from "@/lib/payerOptions";
-import { PreUploadBillingModal, type BillingContextSelection } from "@/components/PreUploadBillingModal";
+import {
+  PreUploadBillingModal,
+  type BillingContextSelection,
+} from "@/components/PreUploadBillingModal";
 import { AppHeader } from "@/components/AppHeader";
-import { Upload, FileText, Trash2, Sparkles, Loader2, History, ChevronRight, ShieldCheck } from "lucide-react";
+import {
+  Upload,
+  FileText,
+  Trash2,
+  Sparkles,
+  Loader2,
+  History,
+  ChevronRight,
+  ShieldCheck,
+  FolderTree,
+} from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { format } from "date-fns";
@@ -22,9 +42,17 @@ export const Route = createFileRoute("/_authenticated/cases/")({
   head: () => ({
     meta: [
       { title: "Upload Medical Records — ZenPro Coding" },
-      { name: "description", content: "Upload medical records for browser OCR, clinical extraction, and evidence-backed coding." },
+      {
+        name: "description",
+        content:
+          "Upload medical records for browser OCR, clinical extraction, and evidence-backed coding.",
+      },
       { property: "og:title", content: "Upload Medical Records — ZenPro Coding" },
-      { property: "og:description", content: "Upload medical records for browser OCR, clinical extraction, and evidence-backed coding." },
+      {
+        property: "og:description",
+        content:
+          "Upload medical records for browser OCR, clinical extraction, and evidence-backed coding.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
       { name: "robots", content: "noindex" },
@@ -48,7 +76,11 @@ function CasesList() {
   const [billingModalOpen, setBillingModalOpen] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
 
-  const { data: cases = [], refetch, isLoading } = useQuery({
+  const {
+    data: cases = [],
+    refetch,
+    isLoading,
+  } = useQuery({
     queryKey: ["cases"],
     queryFn: () => listFn(),
     refetchInterval: (q) => {
@@ -57,9 +89,20 @@ function CasesList() {
     },
   });
 
-  const processFiles = async (files: File[], selectedPayer?: string) => {
+  const processFiles = async (
+    files: File[],
+    selectedPayer?: string,
+    billing?: { claimForm?: "CMS-1500" | "UB-04"; placeOfService?: string },
+  ) => {
     if (files.length === 0) return;
-    const effectivePayer = selectedPayer ?? payer;
+    const effectivePayer = (selectedPayer ?? payer).trim();
+    // createCase requires a payer; fail early with a clear message instead of a validation error per file.
+    if (!effectivePayer) {
+      toast.error("Choose a payer / insurance first.");
+      setPendingFiles(files);
+      setBillingModalOpen(true);
+      return;
+    }
     const { data: userData } = await supabase.auth.getUser();
     const userId = userData.user?.id;
     if (!userId) {
@@ -74,15 +117,20 @@ function CasesList() {
       setProcessing((p) => [...p, key]);
       const t = toast.loading(`Uploading ${label}…`);
       try {
-        const res = await createFn({ data: { title: label, payer: effectivePayer || null } });
+        const res = await createFn({
+          data: {
+            title: label,
+            payer: effectivePayer,
+            claim_form: billing?.claimForm ?? "CMS-1500",
+            place_of_service: billing?.placeOfService ?? "11",
+          },
+        });
         const caseId = res.id;
         const path = `${userId}/${caseId}/${Date.now()}-${file.name}`;
-        const { error: upErr } = await supabase.storage
-          .from("case-documents")
-          .upload(path, file, {
-            contentType: file.type || "application/octet-stream",
-            upsert: false,
-          });
+        const { error: upErr } = await supabase.storage.from("case-documents").upload(path, file, {
+          contentType: file.type || "application/octet-stream",
+          upsert: false,
+        });
         if (upErr) throw new Error(upErr.message);
 
         const reg = await registerFn({
@@ -108,13 +156,19 @@ function CasesList() {
           );
           await saveOcrFn({
             data: {
-              documentId: reg.id, status: "done", text: out.text, filteredText: out.filter.text,
-              pageCount: out.pageCount, ocrPages: out.ocrPages,
+              documentId: reg.id,
+              status: "done",
+              text: out.text,
+              filteredText: out.filter.text,
+              pageCount: out.pageCount,
+              ocrPages: out.ocrPages,
             },
           });
         } catch (ocrErr) {
           const msg = ocrErr instanceof Error ? ocrErr.message : "OCR failed";
-          await saveOcrFn({ data: { documentId: reg.id, status: "error", error: msg } }).catch(() => undefined);
+          await saveOcrFn({ data: { documentId: reg.id, status: "error", error: msg } }).catch(
+            () => undefined,
+          );
           throw new Error(msg);
         }
 
@@ -157,7 +211,8 @@ function CasesList() {
           <h1 className="text-2xl font-semibold tracking-tight">Upload documents</h1>
           <p className="text-sm text-muted-foreground">
             Drop medical records — patient name, document number, and date of service are extracted
-            automatically, then diagnoses (ICD-10) and procedures (CPT/HCPCS) are coded with DX pointers per line.
+            automatically, then diagnoses (ICD-10) and procedures (CPT/HCPCS) are coded with DX
+            pointers per line.
           </p>
         </div>
 
@@ -181,7 +236,8 @@ function CasesList() {
           </div>
           <p className="flex min-w-[220px] flex-1 items-center gap-2 text-xs text-muted-foreground">
             <ShieldCheck className="h-4 w-4 shrink-0 text-primary" />
-            Medicare plans apply Medicare LCD, NCD & CMS coverage articles. Commercial / General payers use standard general billing guidelines.
+            Medicare plans apply Medicare LCD, NCD & CMS coverage articles. Commercial / General
+            payers use standard general billing guidelines.
           </p>
         </div>
 
@@ -235,8 +291,8 @@ function CasesList() {
           <div className="mb-6 flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm">
             <Loader2 className="h-4 w-4 animate-spin text-primary" />
             <span>
-              Processing {processing.length} file{processing.length > 1 ? "s" : ""} — extraction and coding in progress.
-              You can add more files while these run.
+              Processing {processing.length} file{processing.length > 1 ? "s" : ""} — extraction and
+              coding in progress. You can add more files while these run.
             </span>
           </div>
         )}
@@ -255,7 +311,8 @@ function CasesList() {
             <CardContent className="flex flex-col items-center justify-center gap-2 py-12 text-center">
               <FileText className="h-8 w-8 text-muted-foreground" />
               <p className="text-sm text-muted-foreground">
-                No documents yet. Drop files above — an entry will appear here for each processed record.
+                No documents yet. Drop files above — an entry will appear here for each processed
+                record.
               </p>
             </CardContent>
           </Card>
@@ -303,11 +360,18 @@ function CasesList() {
                           .filter(Boolean)
                           .join(" · ") || "Awaiting extraction…"}
                       </p>
+                      <p className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-muted-foreground/80">
+                        <FolderTree className="h-3 w-3 shrink-0" />
+                        {folderPath(c as FolderCase)}
+                      </p>
                     </div>
                     <span className="text-xs text-muted-foreground">
                       {format(new Date(c.updated_at), "PP")}
                     </span>
-                    <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <ChevronRight
+                      className="h-4 w-4 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
                   </div>
                   <Button
                     variant="ghost"
@@ -316,7 +380,8 @@ function CasesList() {
                     aria-label={`Delete ${c.title}`}
                     onClick={(event) => {
                       event.stopPropagation();
-                      if (confirm("Delete this entry and all its documents?")) deleteMut.mutate(c.id);
+                      if (confirm("Delete this entry and all its documents?"))
+                        deleteMut.mutate(c.id);
                     }}
                   >
                     <Trash2 className="h-4 w-4 text-muted-foreground" />
@@ -340,7 +405,10 @@ function CasesList() {
           if (pendingFiles && pendingFiles.length > 0) {
             const filesToRun = pendingFiles;
             setPendingFiles(null);
-            processFiles(filesToRun, selection.payerName);
+            processFiles(filesToRun, selection.payerName, {
+              claimForm: selection.claimForm,
+              placeOfService: selection.placeOfService,
+            });
           } else {
             setTimeout(() => inputRef.current?.click(), 50);
           }
@@ -348,15 +416,4 @@ function CasesList() {
       />
     </div>
   );
-}
-
-function StatusBadge({ status }: { status: string }) {
-  const map: Record<string, "default" | "secondary" | "outline"> = {
-    draft: "outline",
-    processing: "secondary",
-    coded: "default",
-    reviewed: "default",
-    exported: "secondary",
-  };
-  return <Badge variant={map[status] ?? "outline"}>{status}</Badge>;
 }

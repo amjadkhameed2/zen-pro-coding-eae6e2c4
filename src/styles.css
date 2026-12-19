@@ -63,15 +63,15 @@
   --accent-foreground: oklch(0.25 0.05 220);
   --destructive: oklch(0.58 0.22 25);
   --destructive-foreground: oklch(0.99 0 0);
-  --success: oklch(0.60 0.14 155);
+  --success: oklch(0.6 0.14 155);
   --success-foreground: oklch(0.99 0 0);
   --warning: oklch(0.75 0.15 75);
   --warning-foreground: oklch(0.2 0.05 60);
   --google-button-background: oklch(1 0 0);
-  --google-button-border: oklch(0.5660 0.0047 157.1);
+  --google-button-border: oklch(0.566 0.0047 157.1);
   --google-button-foreground: oklch(0.2393 0 89.9);
   --google-button-hover: oklch(0.9612 0 89.9);
-  --border: oklch(0.90 0.01 230);
+  --border: oklch(0.9 0.01 230);
   --input: oklch(0.92 0.01 230);
   --ring: oklch(0.52 0.11 210);
   --sidebar: oklch(0.98 0.008 220);
@@ -80,16 +80,16 @@
   --sidebar-primary-foreground: oklch(0.99 0 0);
   --sidebar-accent: oklch(0.94 0.02 220);
   --sidebar-accent-foreground: oklch(0.25 0.04 240);
-  --sidebar-border: oklch(0.90 0.01 230);
+  --sidebar-border: oklch(0.9 0.01 230);
   --sidebar-ring: oklch(0.52 0.11 210);
 }
 
 .dark {
   --background: oklch(0.16 0.02 240);
   --foreground: oklch(0.96 0.01 220);
-  --card: oklch(0.20 0.025 240);
+  --card: oklch(0.2 0.025 240);
   --card-foreground: oklch(0.96 0.01 220);
-  --popover: oklch(0.20 0.025 240);
+  --popover: oklch(0.2 0.025 240);
   --popover-foreground: oklch(0.96 0.01 220);
   --primary: oklch(0.75 0.12 200);
   --primary-foreground: oklch(0.16 0.02 240);
@@ -97,15 +97,15 @@
   --secondary-foreground: oklch(0.96 0.01 220);
   --muted: oklch(0.28 0.03 240);
   --muted-foreground: oklch(0.68 0.02 220);
-  --accent: oklch(0.30 0.04 210);
+  --accent: oklch(0.3 0.04 210);
   --accent-foreground: oklch(0.96 0.01 220);
-  --destructive: oklch(0.65 0.20 25);
+  --destructive: oklch(0.65 0.2 25);
   --destructive-foreground: oklch(0.99 0 0);
   --success: oklch(0.68 0.14 155);
   --success-foreground: oklch(0.16 0.02 240);
-  --warning: oklch(0.80 0.15 75);
+  --warning: oklch(0.8 0.15 75);
   --warning-foreground: oklch(0.16 0.02 240);
-  --google-button-background: oklch(0.1872 0.0020 286.2);
+  --google-button-background: oklch(0.1872 0.002 286.2);
   --google-button-border: oklch(0.6535 0.0046 157.1);
   --google-button-foreground: oklch(0.9158 0 89.9);
   --google-button-hover: oklch(0.24 0.002 286.2);
@@ -123,14 +123,21 @@
 }
 
 @layer base {
-  * { border-color: var(--color-border); }
+  * {
+    border-color: var(--color-border);
+  }
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
   }
-  h1, h2, h3, h4 { letter-spacing: -0.01em; }
+  h1,
+  h2,
+  h3,
+  h4 {
+    letter-spacing: -0.01em;
+  }
 }
 
 .google-signin-button {
@@ -155,9 +162,13 @@
 
 /* Print: mirror the on-screen coding report, auto-fit to a single A4 page when possible */
 @media print {
-  @page { size: A4 portrait; margin: 8mm; }
+  @page {
+    size: A4 portrait;
+    margin: 8mm;
+  }
 
-  html, body {
+  html,
+  body {
     background: #ffffff !important;
     margin: 0 !important;
     padding: 0 !important;
@@ -170,7 +181,12 @@
     display: none !important;
   }
 
-  .no-print, header, nav, [role="navigation"] { display: none !important; }
+  .no-print,
+  header,
+  nav,
+  [role="navigation"] {
+    display: none !important;
+  }
 
   /* Wrapper controls the scaled viewport */
   #zc-print-clone-wrap {
@@ -207,7 +223,9 @@
     page-break-inside: avoid !important;
     break-inside: avoid !important;
   }
-  #zc-print-clone thead { display: table-header-group !important; }
+  #zc-print-clone thead {
+    display: table-header-group !important;
+  }
 }
 
 /* Compact print mode: applied to the measured print clone when the report
@@ -243,3 +261,53 @@
   margin-bottom: 6px !important;
 }
 
+/* ---- Animations & UI polish (used by login, dashboard, patient folders) ---- */
+@keyframes zc-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes zc-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-fade-in {
+  animation: zc-fade-in 0.5s ease-out both;
+}
+.animate-scale-in {
+  animation: zc-scale-in 0.4s ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in,
+  .animate-scale-in {
+    animation: none;
+  }
+}
+.zc-app-bg {
+  background-image:
+    radial-gradient(
+      60rem 30rem at 85% -10%,
+      color-mix(in oklab, var(--primary) 9%, transparent),
+      transparent 60%
+    ),
+    radial-gradient(
+      40rem 25rem at -10% 10%,
+      color-mix(in oklab, var(--accent) 60%, transparent),
+      transparent 60%
+    );
+  background-attachment: fixed;
+}
+.tabular {
+  font-variant-numeric: tabular-nums;
+}

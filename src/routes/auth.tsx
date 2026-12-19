@@ -8,15 +8,34 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { toast } from "sonner";
-import { Stethoscope, Sparkles, ShieldCheck, Activity, CalendarPlus, Zap, Clock, Lock } from "lucide-react";
+import {
+  Stethoscope,
+  Sparkles,
+  ShieldCheck,
+  Activity,
+  Mail,
+  FileSearch,
+  Clock,
+  Lock,
+} from "lucide-react";
+import { PlanSearch } from "@/components/PlanSearch";
+import { buildBuyMailto } from "@/lib/plans";
 
 export const Route = createFileRoute("/auth")({
   head: () => ({
     meta: [
       { title: "Sign In — ZenPro Coding" },
-      { name: "description", content: "Sign in or create a ZenPro Coding workspace to review medical records and coding reports." },
+      {
+        name: "description",
+        content:
+          "Sign in or create a ZenPro Coding workspace to review medical records and coding reports.",
+      },
       { property: "og:title", content: "Sign In — ZenPro Coding" },
-      { property: "og:description", content: "Sign in or create a ZenPro Coding workspace to review medical records and coding reports." },
+      {
+        property: "og:description",
+        content:
+          "Sign in or create a ZenPro Coding workspace to review medical records and coding reports.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -152,20 +171,29 @@ function AuthPage() {
               </div>
               <div className="leading-tight">
                 <span className="block text-lg font-semibold tracking-tight">ZenPro Coding</span>
-                <span className="block text-[10px] uppercase tracking-[0.2em] text-muted-foreground">AI Medical Coder</span>
+                <span className="block text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+                  AI Medical Coder
+                </span>
               </div>
             </div>
-            <a
-              href="https://calendly.com/zenpro-coding/demo"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hidden sm:inline-flex"
-            >
-              <Button size="sm" variant="outline" className="gap-2 border-primary/30 bg-primary/5 hover:bg-primary/10">
-                <CalendarPlus className="h-4 w-4" />
-                Book an Appointment
-              </Button>
-            </a>
+            <div className="flex items-center gap-2">
+              <a
+                href="#plans"
+                className="hidden text-sm font-medium text-muted-foreground hover:text-foreground sm:inline"
+              >
+                Plans
+              </a>
+              <a href={buildBuyMailto(null)}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="gap-2 border-primary/30 bg-primary/5 hover:bg-primary/10"
+                >
+                  <Mail className="h-4 w-4" />
+                  Email to buy
+                </Button>
+              </a>
+            </div>
           </div>
         </header>
 
@@ -178,15 +206,34 @@ function AuthPage() {
                 Evidence-backed coding
               </div>
               <h1 className="text-4xl font-semibold tracking-tight text-foreground">
-                Code smarter with <span className="bg-gradient-to-r from-primary to-primary/60 bg-clip-text text-transparent">ZenPro Coding</span>
+                Code smarter with{" "}
+                <span className="bg-gradient-to-r from-primary to-primary/60 bg-clip-text text-transparent">
+                  ZenPro Coding
+                </span>
               </h1>
               <p className="mt-3 max-w-md text-sm text-muted-foreground">
-                Upload records and get ICD-10/11, CPT, HCPCS with modifiers, DX pointers, units, and validation — with full audit trail.
+                Upload records and get ICD-10/11, CPT, HCPCS with modifiers, DX pointers, units, and
+                validation — with full audit trail.
               </p>
               <ul className="mt-6 space-y-3 text-sm">
-                <li className="flex items-center gap-3"><span className="grid h-8 w-8 place-items-center rounded-lg bg-accent text-primary"><ShieldCheck className="h-4 w-4" /></span>HIPAA-aware workflow with role-based access</li>
-                <li className="flex items-center gap-3"><span className="grid h-8 w-8 place-items-center rounded-lg bg-accent text-primary"><Activity className="h-4 w-4" /></span>Autonomous agent — E/M, procedures, drugs, therapy</li>
-                <li className="flex items-center gap-3"><span className="grid h-8 w-8 place-items-center rounded-lg bg-accent text-primary"><Sparkles className="h-4 w-4" /></span>Chat-driven recoding with instant tab sync</li>
+                <li className="flex items-center gap-3">
+                  <span className="grid h-8 w-8 place-items-center rounded-lg bg-accent text-primary">
+                    <ShieldCheck className="h-4 w-4" />
+                  </span>
+                  HIPAA-aware workflow with role-based access
+                </li>
+                <li className="flex items-center gap-3">
+                  <span className="grid h-8 w-8 place-items-center rounded-lg bg-accent text-primary">
+                    <Activity className="h-4 w-4" />
+                  </span>
+                  Autonomous agent — E/M, procedures, drugs, therapy
+                </li>
+                <li className="flex items-center gap-3">
+                  <span className="grid h-8 w-8 place-items-center rounded-lg bg-accent text-primary">
+                    <Sparkles className="h-4 w-4" />
+                  </span>
+                  Chat-driven recoding with instant tab sync
+                </li>
               </ul>
             </div>
 
@@ -197,67 +244,180 @@ function AuthPage() {
                 <CardDescription>Sign in to your ZenPro Coding workspace.</CardDescription>
               </CardHeader>
               <CardContent>
-            <Tabs defaultValue="signin">
-              <TabsList className="grid w-full grid-cols-2">
-                <TabsTrigger value="signin">Sign in</TabsTrigger>
-                <TabsTrigger value="signup">Create account</TabsTrigger>
-              </TabsList>
-              <TabsContent value="signin" className="space-y-3 pt-4">
-                <div><Label>Email</Label><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></div>
-                <div><Label>Password</Label><Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></div>
-                <Button className="w-full" disabled={loading} onClick={signIn}>Sign in</Button>
-                <button
-                  type="button"
-                  className="w-full text-center text-xs text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
-                  disabled={loading || !email.trim()}
-                  onClick={sendReset}
-                >
-                  Forgot password? Send reset link
-                </button>
-              </TabsContent>
-              <TabsContent value="signup" className="space-y-3 pt-4">
-                <div><Label>Email</Label><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></div>
-                <div><Label>Password</Label><Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 8 characters" /></div>
-                <div>
-                  <Label>Practice / clinic name</Label>
-                  <Input
-                    value={practice}
-                    onChange={(e) => setPractice(e.target.value)}
-                    placeholder="e.g. Riverside Family Clinic"
-                  />
-                  <p className="mt-1 text-[11px] text-muted-foreground">
-                    Your practice groups your workspace — an admin can change it later.
-                  </p>
+                <Tabs defaultValue="signin">
+                  <TabsList className="grid w-full grid-cols-2">
+                    <TabsTrigger value="signin">Sign in</TabsTrigger>
+                    <TabsTrigger value="signup">Create account</TabsTrigger>
+                  </TabsList>
+                  <TabsContent value="signin" className="pt-4">
+                    <form
+                      className="space-y-3"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void signIn();
+                      }}
+                    >
+                      <div>
+                        <Label htmlFor="si-email">Email</Label>
+                        <Input
+                          id="si-email"
+                          type="email"
+                          autoComplete="email"
+                          required
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor="si-pass">Password</Label>
+                        <Input
+                          id="si-pass"
+                          type="password"
+                          autoComplete="current-password"
+                          required
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                        />
+                      </div>
+                      <Button
+                        type="submit"
+                        className="w-full"
+                        disabled={loading || !email.trim() || !password}
+                      >
+                        {loading ? "Signing in…" : "Sign in"}
+                      </Button>
+                      <button
+                        type="button"
+                        className="w-full text-center text-xs text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
+                        disabled={loading || !email.trim()}
+                        onClick={sendReset}
+                      >
+                        Forgot password? Send reset link
+                      </button>
+                    </form>
+                  </TabsContent>
+                  <TabsContent value="signup" className="pt-4">
+                    <form
+                      className="space-y-3"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (password.length < 8) {
+                          toast.error("Password must be at least 8 characters.");
+                          return;
+                        }
+                        void signUp();
+                      }}
+                    >
+                      <div>
+                        <Label htmlFor="su-email">Email</Label>
+                        <Input
+                          id="su-email"
+                          type="email"
+                          autoComplete="email"
+                          required
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor="su-pass">Password</Label>
+                        <Input
+                          id="su-pass"
+                          type="password"
+                          autoComplete="new-password"
+                          required
+                          minLength={8}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="At least 8 characters"
+                        />
+                      </div>
+                      <div>
+                        <Label>Practice / clinic name</Label>
+                        <Input
+                          value={practice}
+                          onChange={(e) => setPractice(e.target.value)}
+                          placeholder="e.g. Riverside Family Clinic"
+                        />
+                        <p className="mt-1 text-[11px] text-muted-foreground">
+                          Your practice groups your workspace — an admin can change it later.
+                        </p>
+                      </div>
+                      <Button type="submit" className="w-full" disabled={loading || !email.trim()}>
+                        {loading ? "Creating…" : "Create account"}
+                      </Button>
+                    </form>
+                  </TabsContent>
+                </Tabs>
+                <div className="my-4 flex items-center gap-2 text-xs text-muted-foreground">
+                  <div className="h-px flex-1 bg-border" /> or{" "}
+                  <div className="h-px flex-1 bg-border" />
                 </div>
-                <Button className="w-full" disabled={loading} onClick={signUp}>Create account</Button>
-              </TabsContent>
-            </Tabs>
-            <div className="my-4 flex items-center gap-2 text-xs text-muted-foreground">
-              <div className="h-px flex-1 bg-border" /> or <div className="h-px flex-1 bg-border" />
-            </div>
-            <Button type="button" variant="outline" className="google-signin-button w-full" onClick={google}>
-              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-                <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z" />
-                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z" />
-                <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z" />
-                <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z" />
-              </svg>
-              <span>Continue with Google</span>
-            </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="google-signin-button w-full"
+                  onClick={google}
+                >
+                  <svg
+                    aria-hidden="true"
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    xmlns="http://www.w3.org/2000/svg"
+                  >
+                    <path
+                      fill="#4285F4"
+                      d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                    />
+                  </svg>
+                  <span>Continue with Google</span>
+                </Button>
               </CardContent>
             </Card>
           </div>
         </main>
+        <div className="px-6 pb-14">
+          <div className="mx-auto max-w-5xl">
+            <PlanSearch />
+          </div>
+        </div>
         <footer className="relative z-10 mt-4">
           <div className="mx-6 rounded-t-3xl bg-gradient-to-r from-primary/90 via-primary to-primary/80 px-6 py-6 text-primary-foreground shadow-2xl">
             <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-around gap-4 text-sm">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="h-4 w-4 opacity-90" />
-                <span className="opacity-95">Trusted by healthcare teams to deliver accurate, compliant coding.</span>
+                <span className="opacity-95">
+                  Built for accurate, auditable, compliance-minded medical coding.
+                </span>
               </div>
-              <FooterStat icon={<Zap className="h-4 w-4" />} value="99.9%" label="Accuracy Rate" />
-              <FooterStat icon={<Clock className="h-4 w-4" />} value="24/7" label="AI Assistance" />
-              <FooterStat icon={<Lock className="h-4 w-4" />} value="100%" label="Secure & Compliant" />
+              <FooterStat
+                icon={<FileSearch className="h-4 w-4" />}
+                value="Evidence"
+                label="Quote on every code"
+              />
+              <FooterStat
+                icon={<Clock className="h-4 w-4" />}
+                value="30 min"
+                label="Auto sign-out"
+              />
+              <FooterStat
+                icon={<Lock className="h-4 w-4" />}
+                value="Private"
+                label="Per-user data access"
+              />
             </div>
             <p className="mt-3 text-center text-[11px] opacity-80">
               © {new Date().getFullYear()} ZenPro Coding. All rights reserved.
@@ -269,7 +429,15 @@ function AuthPage() {
   );
 }
 
-function FooterStat({ icon, value, label }: { icon: React.ReactNode; value: string; label: string }) {
+function FooterStat({
+  icon,
+  value,
+  label,
+}: {
+  icon: React.ReactNode;
+  value: string;
+  label: string;
+}) {
   return (
     <div className="flex items-center gap-2">
       <span className="grid h-8 w-8 place-items-center rounded-full bg-white/15">{icon}</span>

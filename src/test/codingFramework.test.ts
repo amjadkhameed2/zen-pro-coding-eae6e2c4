@@ -48,7 +48,12 @@ describe("General Coding Improvement Framework — Regression Suite (T1–T10)",
     expect(emFix.change).toBeNull();
     expect((emFix.report["procedures"] as Array<{ cpt: string }>)[0]?.cpt).toBe("99223");
 
-    const rev = reviewClaim({ report: emFix.report, recordText: note, payer: "Medicare Part B", extracted });
+    const rev = reviewClaim({
+      report: emFix.report,
+      recordText: note,
+      payer: "Medicare Part B",
+      extracted,
+    });
     expect(rev.verdict).toBe("FIX_FIRST");
     expect(rev.queries.some((q) => q.topic.includes("99223"))).toBe(true);
   });
@@ -57,9 +62,27 @@ describe("General Coding Improvement Framework — Regression Suite (T1–T10)",
     const note =
       "Acute calculous cholecystitis without obstruction and reducible umbilical hernia without gangrene. Decision for surgery made today.";
     const procedures: Array<Record<string, unknown>> = [
-      { line_number: 1, cpt: "99223", modifiers: [], dx_pointers: [1], evidence_quote: "Decision for surgery made today." },
-      { line_number: 2, cpt: "47563", modifiers: [], dx_pointers: [1], evidence_quote: "Acute calculous cholecystitis" },
-      { line_number: 3, cpt: "49585", modifiers: [], dx_pointers: [2], evidence_quote: "reducible umbilical hernia" },
+      {
+        line_number: 1,
+        cpt: "99223",
+        modifiers: [],
+        dx_pointers: [1],
+        evidence_quote: "Decision for surgery made today.",
+      },
+      {
+        line_number: 2,
+        cpt: "47563",
+        modifiers: [],
+        dx_pointers: [1],
+        evidence_quote: "Acute calculous cholecystitis",
+      },
+      {
+        line_number: 3,
+        cpt: "49585",
+        modifiers: [],
+        dx_pointers: [2],
+        evidence_quote: "reducible umbilical hernia",
+      },
     ];
     const corrections: CorrectionEntry[] = [];
     const blockingIssues: string[] = [];
@@ -87,9 +110,27 @@ describe("General Coding Improvement Framework — Regression Suite (T1–T10)",
     const note =
       "Excision of 2.2 cm pigmented lesion of right forearm and 1.5 cm pigmented lesion of left forearm. Specimen sent to pathology.";
     const procedures: Array<Record<string, unknown>> = [
-      { line_number: 1, cpt: "99204", modifiers: [], dx_pointers: [1], evidence_quote: "pigmented lesion" },
-      { line_number: 2, cpt: "11604", modifiers: [], dx_pointers: [2], evidence_quote: "2.2 cm pigmented lesion of right forearm" },
-      { line_number: 3, cpt: "11602", modifiers: [], dx_pointers: [3], evidence_quote: "1.5 cm pigmented lesion of left forearm" },
+      {
+        line_number: 1,
+        cpt: "99204",
+        modifiers: [],
+        dx_pointers: [1],
+        evidence_quote: "pigmented lesion",
+      },
+      {
+        line_number: 2,
+        cpt: "11604",
+        modifiers: [],
+        dx_pointers: [2],
+        evidence_quote: "2.2 cm pigmented lesion of right forearm",
+      },
+      {
+        line_number: 3,
+        cpt: "11602",
+        modifiers: [],
+        dx_pointers: [3],
+        evidence_quote: "1.5 cm pigmented lesion of left forearm",
+      },
     ];
     const corrections: CorrectionEntry[] = [];
     const blockingIssues: string[] = [];
@@ -108,16 +149,25 @@ describe("General Coding Improvement Framework — Regression Suite (T1–T10)",
 
     expect(procedures[1]?.["cpt"]).toBe("11403");
     expect(procedures[2]?.["cpt"]).toBe("11402");
-    expect((procedures[1]?.["modifiers"] as Array<{ code: string }>).map((m) => m.code)).toContain("RT");
+    expect((procedures[1]?.["modifiers"] as Array<{ code: string }>).map((m) => m.code)).toContain(
+      "RT",
+    );
     expect((procedures[2]?.["modifiers"] as Array<{ code: string }>).map((m) => m.code)).toEqual(
       expect.arrayContaining(["LT", "51"]),
     );
   });
 
   it("Part 2.1 (IM-001A): Maps great toe / first MTP arthrocentesis without US to 20600-RT", () => {
-    const note = "Arthrocentesis of the right first MTP joint (great toe) performed without ultrasound guidance.";
+    const note =
+      "Arthrocentesis of the right first MTP joint (great toe) performed without ultrasound guidance.";
     const procedures: Array<Record<string, unknown>> = [
-      { line_number: 1, cpt: "20611", modifiers: [], dx_pointers: [1], evidence_quote: "right first MTP joint (great toe)" },
+      {
+        line_number: 1,
+        cpt: "20611",
+        modifiers: [],
+        dx_pointers: [1],
+        evidence_quote: "right first MTP joint (great toe)",
+      },
     ];
     const corrections: CorrectionEntry[] = [];
     const blockingIssues: string[] = [];
@@ -131,15 +181,25 @@ describe("General Coding Improvement Framework — Regression Suite (T1–T10)",
     });
 
     expect(procedures[0]?.["cpt"]).toBe("20600");
-    expect((procedures[0]?.["modifiers"] as Array<{ code: string }>).map((m) => m.code)).toContain("RT");
+    expect((procedures[0]?.["modifiers"] as Array<{ code: string }>).map((m) => m.code)).toContain(
+      "RT",
+    );
   });
 
   it("Law 1, 2 & 5 (ORTH-001A): Enforces bilateral DX pointers parity and removes phantom primary #N findings", () => {
     const report: Record<string, unknown> = {
       primary_diagnosis_index: 0,
       diagnoses: [
-        { icd10_cm: "M23.221", icd10_description: "Derangement of right medial meniscus", evidence_quote: "right medial meniscus" },
-        { icd10_cm: "M23.222", icd10_description: "Derangement of left medial meniscus", evidence_quote: "left medial meniscus" },
+        {
+          icd10_cm: "M23.221",
+          icd10_description: "Derangement of right medial meniscus",
+          evidence_quote: "right medial meniscus",
+        },
+        {
+          icd10_cm: "M23.222",
+          icd10_description: "Derangement of left medial meniscus",
+          evidence_quote: "left medial meniscus",
+        },
       ],
       procedures: [
         {
@@ -158,7 +218,11 @@ describe("General Coding Improvement Framework — Regression Suite (T1–T10)",
       {
         overall: "FIX_REQUIRED",
         guideline_checks: [
-          { area: "Sequencing", status: "FAIL", detail: "Primary diagnosis is #3 which is out of order." },
+          {
+            area: "Sequencing",
+            status: "FAIL",
+            detail: "Primary diagnosis is #3 which is out of order.",
+          },
         ],
         required_changes: ["Verify primary is #3"],
       },
@@ -181,7 +245,8 @@ describe("General Coding Improvement Framework — Regression Suite (T1–T10)",
   });
 
   it("Law 4: Rejects ellipsis truncation and trailing negation omissions in evidence quotes", () => {
-    const note = "Patient has reducible umbilical hernia, however no gangrene or obstruction is present.";
+    const note =
+      "Patient has reducible umbilical hernia, however no gangrene or obstruction is present.";
     const report: Record<string, unknown> = {
       diagnoses: [
         {

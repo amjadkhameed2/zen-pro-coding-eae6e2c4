@@ -12,9 +12,15 @@ export const Route = createFileRoute("/pending")({
   head: () => ({
     meta: [
       { title: "Awaiting Approval — ZenPro Coding" },
-      { name: "description", content: "Your ZenPro Coding account is pending administrator approval." },
+      {
+        name: "description",
+        content: "Your ZenPro Coding account is pending administrator approval.",
+      },
       { property: "og:title", content: "Awaiting Approval — ZenPro Coding" },
-      { property: "og:description", content: "Your ZenPro Coding account is pending administrator approval." },
+      {
+        property: "og:description",
+        content: "Your ZenPro Coding account is pending administrator approval.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
       { name: "robots", content: "noindex" },
@@ -73,6 +79,7 @@ function PendingPage() {
 
   useEffect(() => {
     check();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount
   }, []);
 
   const signOut = async () => {
@@ -88,7 +95,11 @@ function PendingPage() {
       <Card className="w-full max-w-md">
         <CardHeader className="text-center">
           <div className="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-full bg-primary/10 text-primary">
-            {status === "rejected" ? <Stethoscope className="h-6 w-6" /> : <Clock className="h-6 w-6" />}
+            {status === "rejected" ? (
+              <Stethoscope className="h-6 w-6" />
+            ) : (
+              <Clock className="h-6 w-6" />
+            )}
           </div>
           <CardTitle>
             {status === "rejected" ? "Account rejected" : "Awaiting admin approval"}

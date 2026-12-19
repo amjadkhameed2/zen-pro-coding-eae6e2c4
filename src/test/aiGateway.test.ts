@@ -4,10 +4,16 @@ const config = vi.hoisted(() => ({ gemini_model: "gemini-2.5-flash" }));
 
 vi.mock("@/lib/config.server", () => ({
   getConfig: async (key: string) => config[key as keyof typeof config] ?? null,
+  // Only Gemini and Groq/xAI have saved keys in these tests; K-EXAONE (1st priority in production) has none,
+  // so routing starts at Gemini and falls back to Groq exactly as the tests expect.
   db: () => ({
     from: () => ({
       select: () => ({
-        eq: () => ({ eq: () => ({ limit: async () => ({ data: [{ id: "key" }] }) }) }),
+        eq: (_col: string, provider: string) => ({
+          eq: () => ({
+            limit: async () => ({ data: provider === "exaone" ? [] : [{ id: "key" }] }),
+          }),
+        }),
       }),
     }),
   }),
@@ -80,7 +86,7 @@ describe("AI provider routing and fallback", () => {
 
     expect(fetchMock.mock.calls[4]?.[0]).toBe("https://api.groq.com/openai/v1/chat/completions");
     const groqBody = JSON.parse(String(fetchMock.mock.calls[4]?.[1]?.body));
-    expect(groqBody.model).toBe("llama-3.3-70b-versatile");
+    expect(groqBody.model).toBe("openai/gpt-oss-120b");
     expect(groqBody.response_format).toEqual({ type: "json_object" });
     expect(JSON.stringify(groqBody.messages)).toMatch(/\bjson\b/i);
   });
@@ -103,8 +109,8 @@ describe("AI provider routing and fallback", () => {
 
     const primary = JSON.parse(String(fetchMock.mock.calls[4]?.[1]?.body));
     const fallback = JSON.parse(String(fetchMock.mock.calls[5]?.[1]?.body));
-    expect(primary.model).toBe("llama-3.3-70b-versatile");
-    expect(fallback.model).toBe("meta-llama/llama-4-scout-17b-16e-instruct");
+    expect(primary.model).toBe("openai/gpt-oss-120b");
+    expect(fallback.model).toBe("openai/gpt-oss-20b");
   });
 
   it("keeps coding-facing provider failures generic", async () => {

@@ -14,7 +14,10 @@ export const Route = createFileRoute("/reset-password")({
       { title: "Reset Password — ZenPro Coding" },
       { name: "description", content: "Choose a new password for your ZenPro Coding account." },
       { property: "og:title", content: "Reset Password — ZenPro Coding" },
-      { property: "og:description", content: "Choose a new password for your ZenPro Coding account." },
+      {
+        property: "og:description",
+        content: "Choose a new password for your ZenPro Coding account.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -66,7 +69,12 @@ function ResetPasswordPage() {
         <CardContent className="space-y-3">
           <div>
             <Label>New password</Label>
-            <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 8 characters" />
+            <Input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="At least 8 characters"
+            />
           </div>
           <div>
             <Label>Confirm password</Label>

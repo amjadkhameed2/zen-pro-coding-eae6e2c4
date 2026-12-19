@@ -12,19 +12,36 @@ Ordered: repeat BMP, urine microalbumin, and hemoglobin A1c in 3 months.`;
 
 describe("missed-charge scan", () => {
   it("finds ECG 93000 and POC A1c 83036-QW, not the ordered-only items", () => {
-    const f = scanMissedCharges(note, [{ code: "99214", modifiers: ["25"] }, { code: "17000", modifiers: [] }]);
+    const f = scanMissedCharges(note, [
+      { code: "99214", modifiers: ["25"] },
+      { code: "17000", modifiers: [] },
+    ]);
     expect(f.map((x) => x.code).sort()).toEqual(["83036", "93000"]);
     expect(f.find((x) => x.code === "83036")?.suggestion).toContain("QW");
   });
   it("nothing flagged when billed correctly", () => {
-    expect(scanMissedCharges(note, [{ code: "93000", modifiers: [] }, { code: "83036", modifiers: ["QW"] }])).toEqual([]);
+    expect(
+      scanMissedCharges(note, [
+        { code: "93000", modifiers: [] },
+        { code: "83036", modifiers: ["QW"] },
+      ]),
+    ).toEqual([]);
   });
   it("ECG only ordered or historical is not flagged", () => {
-    expect(scanMissedCharges("ECG ordered for next week.\nPrior ECG normal in 2024.", [])).toEqual([]);
+    expect(scanMissedCharges("ECG ordered for next week.\nPrior ECG normal in 2024.", [])).toEqual(
+      [],
+    );
   });
   it("hyperglycemia documented but no E11.65", () => {
-    const f = checkDxGuards([{ code: "E11.42", text: "Uncontrolled with hyperglycemia, A1c 9.4%" }]);
+    const f = checkDxGuards([
+      { code: "E11.42", text: "Uncontrolled with hyperglycemia, A1c 9.4%" },
+    ]);
     expect(f.some((x) => x.suggestion.includes("E11.65"))).toBe(true);
-    expect(checkDxGuards([{ code: "E11.42", text: "Uncontrolled with hyperglycemia" }, { code: "E11.65", text: "hyperglycemia" }])).toEqual([]);
+    expect(
+      checkDxGuards([
+        { code: "E11.42", text: "Uncontrolled with hyperglycemia" },
+        { code: "E11.65", text: "hyperglycemia" },
+      ]),
+    ).toEqual([]);
   });
 });

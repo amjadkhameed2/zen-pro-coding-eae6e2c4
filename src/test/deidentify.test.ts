@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  deidentify, reidentify, shiftIsoDate, unshiftIsoDate, findResidualIdentifiers, parseDateString,
+  deidentify,
+  reidentify,
+  shiftIsoDate,
+  unshiftIsoDate,
+  findResidualIdentifiers,
+  parseDateString,
 } from "@/lib/rcm/deidentify";
 
 const NOTE = `Patient Name: John Doe
@@ -15,7 +20,16 @@ describe("deidentify", () => {
   const out = deidentify(NOTE, { offsetDays: 19 });
 
   it("removes direct identifiers", () => {
-    for (const s of ["John Doe", "88412", "john.doe@example.com", "123-45-6789", "(555) 123-4567", "555-987-6543", "Baker Street", "62704"])
+    for (const s of [
+      "John Doe",
+      "88412",
+      "john.doe@example.com",
+      "123-45-6789",
+      "(555) 123-4567",
+      "555-987-6543",
+      "Baker Street",
+      "62704",
+    ])
       expect(out.text).not.toContain(s);
     expect(findResidualIdentifiers(out.text)).toEqual([]);
   });
@@ -68,7 +82,10 @@ describe("deidentify", () => {
 
   it("reuses an existing vault across documents", () => {
     const a = deidentify("Patient Name: Jane Roe seen 01/02/2026", { offsetDays: 5 });
-    const b = deidentify("Ms. Roe follow-up 01/09/2026", { offsetDays: a.offsetDays, existingVault: a.vault });
+    const b = deidentify("Ms. Roe follow-up 01/09/2026", {
+      offsetDays: a.offsetDays,
+      existingVault: a.vault,
+    });
     const tok = a.vault.find((v) => v.original === "Jane Roe")!.token;
     expect(b.text).toContain(tok);
     expect(b.text).toContain("2026-01-14");
@@ -85,7 +102,10 @@ describe("deidentify", () => {
 
 describe("deidentify extras", () => {
   it("handles ALL-CAPS form fields and does not swallow following labels", () => {
-    const r = deidentify("PATIENT NAME: JOHN DOE  DOB: 01/02/1960\nName: Jane Roe DOS: 03/04/2026", { offsetDays: 3 });
+    const r = deidentify(
+      "PATIENT NAME: JOHN DOE  DOB: 01/02/1960\nName: Jane Roe DOS: 03/04/2026",
+      { offsetDays: 3 },
+    );
     expect(r.text).not.toMatch(/JOHN|DOE|Jane|Roe/);
     expect(r.text).toContain("DOB:");
     expect(r.text).toContain("DOS:");
@@ -94,9 +114,13 @@ describe("deidentify extras", () => {
 
 describe("gate does not trip on its own tokens", () => {
   it("colon-labelled IDs are replaced and pass the gate", () => {
-    const o = deidentify("Member ID: TEST-000004\nMRN: TEST-000009\nSSN: unknown\nPolicy Number: N/A", { offsetDays: 3 });
+    const o = deidentify(
+      "Member ID: TEST-000004\nMRN: TEST-000009\nSSN: unknown\nPolicy Number: N/A",
+      { offsetDays: 3 },
+    );
     expect(o.text).not.toContain("TEST-0000");
     expect(findResidualIdentifiers(o.text)).toEqual([]);
   });
-  it("still blocks an unredacted alphabetic ID", () => expect(findResidualIdentifiers("MRN: ABCDEF")).toContain("LABELLED_ID"));
+  it("still blocks an unredacted alphabetic ID", () =>
+    expect(findResidualIdentifiers("MRN: ABCDEF")).toContain("LABELLED_ID"));
 });

@@ -1,4 +1,9 @@
-import { createFileRoute, Link, useNavigate, type ErrorComponentProps } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  Link,
+  useNavigate,
+  type ErrorComponentProps,
+} from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { deleteCase, getCase, updateCasePayer } from "@/lib/cases.functions";
@@ -44,9 +49,17 @@ export const Route = createFileRoute("/_authenticated/cases/$caseId")({
   head: () => ({
     meta: [
       { title: "Case Workspace — ZenPro Coding" },
-      { name: "description", content: "Review medical documents, extracted clinical data, coding reports, and denial guidance." },
+      {
+        name: "description",
+        content:
+          "Review medical documents, extracted clinical data, coding reports, and denial guidance.",
+      },
       { property: "og:title", content: "Case Workspace — ZenPro Coding" },
-      { property: "og:description", content: "Review medical documents, extracted clinical data, coding reports, and denial guidance." },
+      {
+        property: "og:description",
+        content:
+          "Review medical documents, extracted clinical data, coding reports, and denial guidance.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
       { name: "robots", content: "noindex" },
@@ -109,7 +122,8 @@ function CaseWorkspace() {
     queryKey: ["case", caseId],
     queryFn: () => getFn({ data: { caseId } }),
     refetchInterval: (q) => {
-      const d = q.state.data as { caseRow?: { status?: string }; documents?: { ocr_status: string }[] } | undefined;
+      const d = q.state.data as
+        { caseRow?: { status?: string }; documents?: { ocr_status: string }[] } | undefined;
       const status = d?.caseRow?.status;
       const anyProcessing = d?.documents?.some((doc) => doc.ocr_status === "processing");
       return status === "processing" || anyProcessing ? 2500 : false;
@@ -142,16 +156,24 @@ function CaseWorkspace() {
     onError: (err: Error) => toast.error(err.message),
   });
 
-  const isProcessing = data?.caseRow.status === "processing"
-    || payerChangeMutation.isPending
-    || (data?.documents ?? []).some((d) => d.ocr_status === "processing");
+  const isProcessing =
+    data?.caseRow.status === "processing" ||
+    payerChangeMutation.isPending ||
+    (data?.documents ?? []).some((d) => d.ocr_status === "processing");
 
   return (
     <div className="min-h-screen bg-background">
-      <div className="no-print"><AppHeader /></div>
+      <div className="no-print">
+        <AppHeader />
+      </div>
       <div className="mx-auto max-w-6xl px-6 py-6">
         <div className="no-print mb-4 flex items-center gap-3">
-          <Link to="/cases"><Button variant="ghost" size="sm"><ArrowLeft className="mr-1 h-4 w-4" />Back</Button></Link>
+          <Link to="/cases">
+            <Button variant="ghost" size="sm">
+              <ArrowLeft className="mr-1 h-4 w-4" />
+              Back
+            </Button>
+          </Link>
           <Button
             variant="destructive"
             size="sm"
@@ -173,7 +195,8 @@ function CaseWorkspace() {
             <AlertDialogHeader>
               <AlertDialogTitle>Delete “{data?.caseRow.title ?? "this case"}”?</AlertDialogTitle>
               <AlertDialogDescription>
-                This permanently removes the case, uploaded documents, extracted clinical data, coding reports, and chat history. This action is logged and cannot be undone.
+                This permanently removes the case, uploaded documents, extracted clinical data,
+                coding reports, and chat history. This action is logged and cannot be undone.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -208,14 +231,36 @@ function CaseWorkspace() {
             {isProcessing && <ProcessingBanner />}
 
             <Tabs defaultValue="report">
-              <TabsList className={`no-print mb-2 grid h-auto w-full grid-cols-2 gap-1 rounded-xl bg-muted/60 p-1.5 ${showExtracted ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}>
-                <TabTrigger value="report" icon={<Sparkles className="h-4 w-4" />} label="ZenPro Coding" />
-                <TabTrigger value="denial" icon={<ShieldAlert className="h-4 w-4" />} label="ZenPro Denial Assist" />
-                <TabTrigger value="documents" icon={<FileText className="h-4 w-4" />} label={`Documents (${data.documents.length})`} />
+              <TabsList
+                className={`no-print mb-2 grid h-auto w-full grid-cols-2 gap-1 rounded-xl bg-muted/60 p-1.5 ${showExtracted ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}
+              >
+                <TabTrigger
+                  value="report"
+                  icon={<Sparkles className="h-4 w-4" />}
+                  label="ZenPro Coding"
+                />
+                <TabTrigger
+                  value="denial"
+                  icon={<ShieldAlert className="h-4 w-4" />}
+                  label="ZenPro Denial Assist"
+                />
+                <TabTrigger
+                  value="documents"
+                  icon={<FileText className="h-4 w-4" />}
+                  label={`Documents (${data.documents.length})`}
+                />
                 {showExtracted && (
-                  <TabTrigger value="extracted" icon={<FileCheck2 className="h-4 w-4" />} label="Extracted" />
+                  <TabTrigger
+                    value="extracted"
+                    icon={<FileCheck2 className="h-4 w-4" />}
+                    label="Extracted"
+                  />
                 )}
-                <TabTrigger value="chat" icon={<MessageSquare className="h-4 w-4" />} label="ZenPro AI" />
+                <TabTrigger
+                  value="chat"
+                  icon={<MessageSquare className="h-4 w-4" />}
+                  label="ZenPro AI"
+                />
               </TabsList>
               <TabsContent value="report" className="pt-4">
                 <CodingReportPanel
@@ -223,22 +268,41 @@ function CaseWorkspace() {
                   caseId={caseId}
                   caseTitle={data.caseRow.title}
                   caseMeta={{
-                    patient_ref: (data.extracted?.data as { demographics?: { patient_ref?: string | null } } | undefined)?.demographics?.patient_ref ?? data.caseRow.patient_ref,
+                    patient_ref:
+                      (
+                        data.extracted?.data as
+                          { demographics?: { patient_ref?: string | null } } | undefined
+                      )?.demographics?.patient_ref ?? data.caseRow.patient_ref,
                     date_of_service: data.caseRow.date_of_service,
                     specialty: data.caseRow.specialty,
                     document_number: data.caseRow.document_number,
-                    demographics: (data.extracted?.data as { demographics?: Demographics } | undefined)?.demographics ?? null,
+                    demographics:
+                      (data.extracted?.data as { demographics?: Demographics } | undefined)
+                        ?.demographics ?? null,
                     insurance: {
-                      ...((data.extracted?.data as { insurance?: Insurance } | undefined)?.insurance ?? {}),
-                      payer: data.caseRow.payer ?? (data.extracted?.data as { insurance?: Insurance } | undefined)?.insurance?.payer ?? null,
+                      ...((data.extracted?.data as { insurance?: Insurance } | undefined)
+                        ?.insurance ?? {}),
+                      payer:
+                        data.caseRow.payer ??
+                        (data.extracted?.data as { insurance?: Insurance } | undefined)?.insurance
+                          ?.payer ??
+                        null,
                     },
-                    encounter: (data.extracted?.data as { encounter?: EncounterMeta } | undefined)?.encounter ?? null,
-                    conflicts: (data.extracted?.data as { data_conflicts?: Conflict[] } | undefined)?.data_conflicts ?? null,
+                    encounter:
+                      (data.extracted?.data as { encounter?: EncounterMeta } | undefined)
+                        ?.encounter ?? null,
+                    conflicts:
+                      (data.extracted?.data as { data_conflicts?: Conflict[] } | undefined)
+                        ?.data_conflicts ?? null,
                   }}
                 />
                 {data.report && (
                   <div className="mt-4">
-                    <ComplianceChecksPanel caseId={caseId} reportVersion={data.report.version} isAdmin={isAdmin} />
+                    <ComplianceChecksPanel
+                      caseId={caseId}
+                      reportVersion={data.report.version}
+                      isAdmin={isAdmin}
+                    />
                   </div>
                 )}
               </TabsContent>
@@ -246,7 +310,13 @@ function CaseWorkspace() {
                 <EraReviewPanel caseId={caseId} />
               </TabsContent>
               <TabsContent value="documents" className="pt-4">
-                <DocumentsPanel caseId={caseId} documents={data.documents} onChanged={refetch} hasReport={!!data.report} payer={data.caseRow.payer} />
+                <DocumentsPanel
+                  caseId={caseId}
+                  documents={data.documents}
+                  onChanged={refetch}
+                  hasReport={!!data.report}
+                  payer={data.caseRow.payer}
+                />
               </TabsContent>
               {showExtracted && (
                 <TabsContent value="extracted" className="pt-4">
@@ -280,7 +350,15 @@ function NotAllowed403({ message }: { message: string }) {
   );
 }
 
-function TabTrigger({ value, icon, label }: { value: string; icon: React.ReactNode; label: string }) {
+function TabTrigger({
+  value,
+  icon,
+  label,
+}: {
+  value: string;
+  icon: React.ReactNode;
+  label: string;
+}) {
   return (
     <TabsTrigger
       value={value}
@@ -304,7 +382,10 @@ function ProcessingBanner() {
         </div>
         <div className="flex-1">
           <p className="text-sm font-semibold">Processing your documents…</p>
-          <p className="text-xs text-muted-foreground">Running OCR, clinical extraction and the coding pipeline. This usually takes 20–60 seconds.</p>
+          <p className="text-xs text-muted-foreground">
+            Running OCR, clinical extraction and the coding pipeline. This usually takes 20–60
+            seconds.
+          </p>
           <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-primary/15">
             <div className="h-full w-1/3 animate-pulse bg-primary/60" />
           </div>
@@ -334,7 +415,12 @@ function CaseHeader({
   onChangePayer: (newPayer: string) => void;
 }) {
   const demo = (extracted?.data as { demographics?: Demographics } | undefined)?.demographics;
-  const patientName = demo?.patient_name || demo?.patient_ref || caseRow.patient_ref || caseRow.title || "Unknown patient";
+  const patientName =
+    demo?.patient_name ||
+    demo?.patient_ref ||
+    caseRow.patient_ref ||
+    caseRow.title ||
+    "Unknown patient";
   const dob = demo?.date_of_birth || demo?.dob || null;
   const caseNumber = caseRow.document_number || "—";
   const allPayers = [...MEDICARE_PAYER_OPTIONS, ...COMMERCIAL_PAYER_OPTIONS];
@@ -343,12 +429,17 @@ function CaseHeader({
     <div className="mb-6 rounded-xl border bg-card p-6 shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
-          <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Patient</p>
+          <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            Patient
+          </p>
           <h1 className="mt-1 text-3xl font-semibold tracking-tight">{patientName}</h1>
           <div className="mt-3 flex flex-wrap items-end gap-x-8 gap-y-2 text-sm">
             <div>
               <p className="text-xs uppercase tracking-wide text-muted-foreground">Date of Birth</p>
-              <p className="font-medium">{dob || "—"}{demo?.age ? ` (${demo.age}${demo.sex ? " " + demo.sex : ""})` : ""}</p>
+              <p className="font-medium">
+                {dob || "—"}
+                {demo?.age ? ` (${demo.age}${demo.sex ? " " + demo.sex : ""})` : ""}
+              </p>
             </div>
             <div>
               <p className="text-xs uppercase tracking-wide text-muted-foreground">Case Number</p>
@@ -356,7 +447,9 @@ function CaseHeader({
             </div>
             {caseRow.date_of_service && (
               <div>
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Date of Service</p>
+                <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                  Date of Service
+                </p>
                 <p className="font-medium">{caseRow.date_of_service}</p>
               </div>
             )}
@@ -388,19 +481,25 @@ function CaseHeader({
                 )}
                 <optgroup label="Medicare (LCD / NCD Active)">
                   {MEDICARE_PAYER_OPTIONS.map((p) => (
-                    <option key={p} value={p}>{p}</option>
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
                   ))}
                 </optgroup>
                 <optgroup label="Commercial (Standard Guidelines)">
                   {COMMERCIAL_PAYER_OPTIONS.map((p) => (
-                    <option key={p} value={p}>{p}</option>
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
                   ))}
                 </optgroup>
               </select>
             </div>
           </div>
         </div>
-        <Badge variant="outline" className="uppercase">{caseRow.status}</Badge>
+        <Badge variant="outline" className="uppercase">
+          {caseRow.status}
+        </Badge>
       </div>
     </div>
   );
