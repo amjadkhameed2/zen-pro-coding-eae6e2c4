@@ -59,8 +59,12 @@ export function ChatPanel({ caseId }: { caseId: string }) {
     onError: (e: Error) => toast.error(e.message),
   });
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, send.isPending]);
-  useEffect(() => { taRef.current?.focus(); }, []);
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, send.isPending]);
+  useEffect(() => {
+    taRef.current?.focus();
+  }, []);
 
   const submit = () => {
     const t = input.trim();
@@ -85,7 +89,11 @@ export function ChatPanel({ caseId }: { caseId: string }) {
             className="ml-auto h-8 gap-1.5"
             title="Apply this chat's feedback to the Coding tab"
           >
-            {recode.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+            {recode.isPending ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
             {recode.isPending ? "Updating…" : "Update Coding Tab"}
           </Button>
         </div>
@@ -95,18 +103,29 @@ export function ChatPanel({ caseId }: { caseId: string }) {
             <div className="mx-auto max-w-md rounded-xl border border-dashed bg-muted/30 p-6 text-center">
               <Sparkles className="mx-auto mb-2 h-5 w-5 text-primary" />
               <p className="text-sm text-muted-foreground">
-                Ask about this case — challenge codes, request recoding, retrieve evidence, or discuss documentation gaps.
+                Ask about this case — challenge codes, request recoding, retrieve evidence, or
+                discuss documentation gaps.
               </p>
             </div>
           )}
           {messages.map((m) => (
             <div key={m.id} className={`flex gap-3 ${m.role === "user" ? "flex-row-reverse" : ""}`}>
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${m.role === "user" ? "bg-primary text-primary-foreground" : "bg-muted text-foreground"}`}>
-                {m.role === "user" ? <User className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
+              <div
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${m.role === "user" ? "bg-primary text-primary-foreground" : "bg-muted text-foreground"}`}
+              >
+                {m.role === "user" ? (
+                  <User className="h-4 w-4" />
+                ) : (
+                  <Sparkles className="h-4 w-4" />
+                )}
               </div>
-              <div className={m.role === "user"
-                ? "max-w-[75%] rounded-2xl rounded-tr-sm bg-primary px-4 py-2.5 text-sm text-primary-foreground shadow-sm"
-                : "max-w-[80%] whitespace-pre-wrap rounded-2xl rounded-tl-sm bg-muted px-4 py-2.5 text-sm leading-relaxed"}>
+              <div
+                className={
+                  m.role === "user"
+                    ? "max-w-[75%] rounded-2xl rounded-tr-sm bg-primary px-4 py-2.5 text-sm text-primary-foreground shadow-sm"
+                    : "max-w-[80%] whitespace-pre-wrap rounded-2xl rounded-tl-sm bg-muted px-4 py-2.5 text-sm leading-relaxed"
+                }
+              >
                 {m.content}
               </div>
             </div>
@@ -129,7 +148,12 @@ export function ChatPanel({ caseId }: { caseId: string }) {
               ref={taRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
               placeholder="Ask about codes, request re-coding, request evidence…"
               className="min-h-[44px] resize-none"
               rows={1}

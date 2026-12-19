@@ -6,7 +6,12 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
 import { AlertCircle, Sparkles, History } from "lucide-react";
 import { toast } from "sonner";
 import { format } from "date-fns";
@@ -64,9 +69,9 @@ export function EraReviewPanel({ caseId }: { caseId: string }) {
             <h3 className="font-semibold">Review a denial (ERA / EOB)</h3>
           </div>
           <p className="mb-3 text-sm text-muted-foreground">
-            Paste the payer's ERA / EOB / denial letter text below. The assistant will compare against the current coding
-            and propose specific corrections — diagnosis changes, modifier fixes, DX pointer or unit adjustments — plus
-            appeal bullets.
+            Paste the payer's ERA / EOB / denial letter text below. The assistant will compare
+            against the current coding and propose specific corrections — diagnosis changes,
+            modifier fixes, DX pointer or unit adjustments — plus appeal bullets.
           </p>
           <Textarea
             value={eraText}
@@ -75,7 +80,10 @@ export function EraReviewPanel({ caseId }: { caseId: string }) {
             rows={8}
           />
           <div className="mt-3 flex justify-end">
-            <Button disabled={mut.isPending || eraText.trim().length < 10} onClick={() => mut.mutate(eraText)}>
+            <Button
+              disabled={mut.isPending || eraText.trim().length < 10}
+              onClick={() => mut.mutate(eraText)}
+            >
               <Sparkles className="mr-2 h-4 w-4" />
               {mut.isPending ? "Reviewing…" : "Review denial"}
             </Button>
@@ -131,15 +139,24 @@ function ReviewDetails({ suggestions, caseId }: { suggestions: Suggestions; case
   return (
     <div className="space-y-4 pt-2">
       <div>
-        <Button size="sm" variant="outline" disabled={appealLetter.isPending} onClick={() => appealLetter.mutate()}>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={appealLetter.isPending}
+          onClick={() => appealLetter.mutate()}
+        >
           {appealLetter.isPending ? "Drafting…" : "Draft full appeal letter"}
         </Button>
         {appealLetter.data?.letter && (
           <div className="mt-3 rounded-md border bg-muted/30 p-3">
             <div className="mb-2 flex items-center justify-between">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Appeal letter</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Appeal letter
+              </p>
               <div className="flex gap-2">
-                <Button size="sm" variant="ghost" onClick={copyLetter}>Copy</Button>
+                <Button size="sm" variant="ghost" onClick={copyLetter}>
+                  Copy
+                </Button>
                 <Button
                   size="sm"
                   variant="ghost"
@@ -149,15 +166,19 @@ function ReviewDetails({ suggestions, caseId }: { suggestions: Suggestions; case
                     const blob = new Blob([letter], { type: "text/plain" });
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement("a");
-                    a.href = url; a.download = "appeal-letter.txt";
-                    a.click(); URL.revokeObjectURL(url);
+                    a.href = url;
+                    a.download = "appeal-letter.txt";
+                    a.click();
+                    URL.revokeObjectURL(url);
                   }}
                 >
                   Download
                 </Button>
               </div>
             </div>
-            <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap font-mono text-xs leading-relaxed">{appealLetter.data.letter}</pre>
+            <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap font-mono text-xs leading-relaxed">
+              {appealLetter.data.letter}
+            </pre>
           </div>
         )}
       </div>
@@ -166,7 +187,9 @@ function ReviewDetails({ suggestions, caseId }: { suggestions: Suggestions; case
       )}
       {suggestions.carc_rarc_codes && suggestions.carc_rarc_codes.length > 0 && (
         <div>
-          <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">CARC / RARC codes</p>
+          <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            CARC / RARC codes
+          </p>
           <div className="flex flex-wrap gap-2">
             {suggestions.carc_rarc_codes.map((c) => (
               <Badge key={c.code} variant="outline">
@@ -178,7 +201,9 @@ function ReviewDetails({ suggestions, caseId }: { suggestions: Suggestions; case
       )}
       {suggestions.root_cause && (
         <div>
-          <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Root cause</p>
+          <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Root cause
+          </p>
           <p className="text-sm">{suggestions.root_cause}</p>
         </div>
       )}
@@ -204,7 +229,9 @@ function ReviewDetails({ suggestions, caseId }: { suggestions: Suggestions; case
                   </div>
                   <div>
                     <span className="text-xs text-muted-foreground">Change to: </span>
-                    <span className="font-mono text-xs font-semibold text-primary">{c.suggested_value}</span>
+                    <span className="font-mono text-xs font-semibold text-primary">
+                      {c.suggested_value}
+                    </span>
                   </div>
                 </div>
                 <p className="mt-2 text-xs text-muted-foreground">{c.rationale}</p>
@@ -213,18 +240,19 @@ function ReviewDetails({ suggestions, caseId }: { suggestions: Suggestions; case
           </div>
         </div>
       )}
-      {suggestions.additional_documentation_needed && suggestions.additional_documentation_needed.length > 0 && (
-        <div>
-          <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Additional documentation needed
-          </p>
-          <ul className="ml-4 list-disc text-sm">
-            {suggestions.additional_documentation_needed.map((d, i) => (
-              <li key={i}>{d}</li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {suggestions.additional_documentation_needed &&
+        suggestions.additional_documentation_needed.length > 0 && (
+          <div>
+            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Additional documentation needed
+            </p>
+            <ul className="ml-4 list-disc text-sm">
+              {suggestions.additional_documentation_needed.map((d, i) => (
+                <li key={i}>{d}</li>
+              ))}
+            </ul>
+          </div>
+        )}
       {suggestions.appeal_letter_bullets && suggestions.appeal_letter_bullets.length > 0 && (
         <div>
           <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">

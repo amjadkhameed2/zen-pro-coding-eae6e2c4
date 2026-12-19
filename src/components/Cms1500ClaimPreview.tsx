@@ -26,7 +26,9 @@ export function Cms1500ClaimPreview({
 
   const diagnoses = Array.isArray(report.diagnoses) ? report.diagnoses.slice(0, 12) : [];
   const procedures = Array.isArray(report.procedures) ? report.procedures : [];
-  const rvuItems = Array.isArray(report.rcm_summary?.rvu?.items) ? report.rcm_summary.rvu.items : [];
+  const rvuItems = Array.isArray(report.rcm_summary?.rvu?.items)
+    ? report.rcm_summary.rvu.items
+    : [];
   const conversionFactor = Number(report.rcm_summary?.rvu?.conversionFactor || 33.4009);
 
   const lines = procedures.map((proc: any, idx: number) => {
@@ -60,15 +62,18 @@ export function Cms1500ClaimPreview({
   });
 
   const totalWorkRvu = Number(
-    lines.reduce((sum: number, l: any) => sum + l.workRvu * l.units, 0).toFixed(2)
+    lines.reduce((sum: number, l: any) => sum + l.workRvu * l.units, 0).toFixed(2),
   );
   const totalEstPayout = Number(
-    lines.reduce((sum: number, l: any) => sum + l.estPayout, 0).toFixed(2)
+    lines.reduce((sum: number, l: any) => sum + l.estPayout, 0).toFixed(2),
   );
 
   const handleCopyClaim = () => {
     const dxText = diagnoses
-      .map((d: any, i: number) => `  [${POINTER_LETTERS[i]}] ${d.icd10_cm} - ${d.icd10_description || ""}`)
+      .map(
+        (d: any, i: number) =>
+          `  [${POINTER_LETTERS[i]}] ${d.icd10_cm} - ${d.icd10_description || ""}`,
+      )
       .join("\n");
 
     const procText = lines
@@ -76,7 +81,7 @@ export function Cms1500ClaimPreview({
         (l: any) =>
           `  Line ${l.lineNum} | DOS: ${l.dos} | POS: ${l.pos} | Code: ${l.code}${
             l.mods.length ? "-" + l.mods.join("-") : ""
-          } | Pointers: ${l.pointerLetters} | Units: ${l.units} | Est: $${l.estPayout.toFixed(2)}`
+          } | Pointers: ${l.pointerLetters} | Units: ${l.units} | Est: $${l.estPayout.toFixed(2)}`,
       )
       .join("\n");
 
@@ -95,7 +100,11 @@ export function Cms1500ClaimPreview({
             CMS-1500 (02/12) Claim Form Preview & Estimated Payout
           </div>
           <p className="text-xs text-zinc-500 mt-1.5">
-            Payer: <span className="font-medium text-zinc-700 dark:text-zinc-300">{payer || "General"}</span> • CMS CF: ${conversionFactor.toFixed(4)}
+            Payer:{" "}
+            <span className="font-medium text-zinc-700 dark:text-zinc-300">
+              {payer || "General"}
+            </span>{" "}
+            • CMS CF: ${conversionFactor.toFixed(4)}
           </p>
         </div>
 
@@ -203,7 +212,9 @@ export function Cms1500ClaimPreview({
             {lines.map((line: any) => (
               <tr key={line.lineNum} className="hover:bg-zinc-50 dark:hover:bg-zinc-900/40">
                 <td className="py-2.5 pr-3 font-semibold text-zinc-500">{line.lineNum}</td>
-                <td className="py-2.5 px-3 text-zinc-700 dark:text-zinc-300 whitespace-nowrap">{line.dos}</td>
+                <td className="py-2.5 px-3 text-zinc-700 dark:text-zinc-300 whitespace-nowrap">
+                  {line.dos}
+                </td>
                 <td className="py-2.5 px-3 font-mono text-xs">{line.pos}</td>
                 <td className="py-2.5 px-3">
                   <div className="font-bold text-zinc-900 dark:text-zinc-100">{line.code}</div>

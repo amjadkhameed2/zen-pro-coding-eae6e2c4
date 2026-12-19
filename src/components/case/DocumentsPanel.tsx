@@ -2,22 +2,56 @@ import { OcrReviewList } from "./OcrReviewList";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { supabase } from "@/integrations/supabase/client";
 import { useServerFn } from "@tanstack/react-start";
-import { registerDocument, saveClientOcr, getDocumentUrl, deleteDocument, getDocumentDetail } from "@/lib/documents.functions";
+import {
+  registerDocument,
+  saveClientOcr,
+  getDocumentUrl,
+  deleteDocument,
+  getDocumentDetail,
+} from "@/lib/documents.functions";
 import { useOcrQueue, type QueueItem } from "@/lib/ocr/useOcrQueue";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { updateCasePayer } from "@/lib/cases.functions";
 import { runCodingPipeline } from "@/lib/coding.functions";
 import { PAYER_OPTIONS } from "@/lib/payerOptions";
-import { PreUploadBillingModal, type BillingContextSelection } from "@/components/PreUploadBillingModal";
+import {
+  PreUploadBillingModal,
+  type BillingContextSelection,
+} from "@/components/PreUploadBillingModal";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { toast } from "sonner";
-import { Upload, FileText, Trash2, PlayCircle, Loader2, CheckCircle2, AlertCircle, ExternalLink, Sparkles, ScanText, ShieldCheck } from "lucide-react";
+import {
+  Upload,
+  FileText,
+  Trash2,
+  PlayCircle,
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  ExternalLink,
+  Sparkles,
+  ScanText,
+  ShieldCheck,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 type Doc = {
@@ -32,7 +66,11 @@ type Doc = {
 const ACCEPT = "application/pdf,image/*,text/plain";
 
 export function DocumentsPanel({
-  caseId, documents, onChanged, hasReport, payer: payerProp,
+  caseId,
+  documents,
+  onChanged,
+  hasReport,
+  payer: payerProp,
 }: {
   caseId: string;
   documents: Doc[];
@@ -51,14 +89,22 @@ export function DocumentsPanel({
   const [uploading, setUploading] = useState(false);
   const [sendFullText, setSendFullText] = useState(false);
   const [billingModalOpen, setBillingModalOpen] = useState(false);
-  const ocrQueue = useOcrQueue((args) => saveOcrFn({ data: args }), () => onChanged());
+  const ocrQueue = useOcrQueue(
+    (args) => saveOcrFn({ data: args }),
+    () => onChanged(),
+  );
   const [openDocId, setOpenDocId] = useState<string | null>(null);
   const [payer, setPayer] = useState<string>(payerProp ?? "");
-  useEffect(() => { setPayer(payerProp ?? ""); }, [payerProp]);
+  useEffect(() => {
+    setPayer(payerProp ?? "");
+  }, [payerProp]);
 
   const setPayerMut = useMutation({
     mutationFn: (value: string) => updatePayerFn({ data: { caseId, payer: value || null } }),
-    onSuccess: () => { toast.success("Payer updated — coding will use this payer's guidelines"); onChanged(); },
+    onSuccess: () => {
+      toast.success("Payer updated — coding will use this payer's guidelines");
+      onChanged();
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -66,20 +112,28 @@ export function DocumentsPanel({
     mutationFn: async (doc: Doc) => {
       const { url, mime_type, filename } = await urlFn({ data: { documentId: doc.id } });
       const blob = await (await fetch(url)).blob();
-      ocrQueue.enqueue([{ documentId: doc.id, file: new File([blob], filename, { type: mime_type }) }]);
+      ocrQueue.enqueue([
+        { documentId: doc.id, file: new File([blob], filename, { type: mime_type }) },
+      ]);
     },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const del = useMutation({
     mutationFn: (documentId: string) => deleteFn({ data: { documentId } }),
-    onSuccess: () => { toast.success("Deleted"); onChanged(); },
+    onSuccess: () => {
+      toast.success("Deleted");
+      onChanged();
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const code = useMutation({
     mutationFn: () => codeFn({ data: { caseId, sendFullText } }),
-    onSuccess: () => { toast.success("Coding report generated"); onChanged(); },
+    onSuccess: () => {
+      toast.success("Coding report generated");
+      onChanged();
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -93,9 +147,10 @@ export function DocumentsPanel({
       const jobs: { documentId: string; file: File }[] = [];
       for (const file of Array.from(files)) {
         const path = `${userId}/${caseId}/${Date.now()}-${file.name}`;
-        const { error: upErr } = await supabase.storage
-          .from("case-documents")
-          .upload(path, file, { contentType: file.type || "application/octet-stream", upsert: false });
+        const { error: upErr } = await supabase.storage.from("case-documents").upload(path, file, {
+          contentType: file.type || "application/octet-stream",
+          upsert: false,
+        });
         if (upErr) throw new Error(upErr.message);
         const reg = await registerFn({
           data: {
@@ -140,10 +195,14 @@ export function DocumentsPanel({
           <div className="flex items-center justify-between gap-4">
             <div>
               <h3 className="font-semibold">Upload medical records</h3>
-              <p className="text-sm text-muted-foreground">PDF, images, or plain text. Text is extracted in your browser (free) — scanned pages are OCR'd automatically.</p>
+              <p className="text-sm text-muted-foreground">
+                PDF, images, or plain text. Text is extracted in your browser (free) — scanned pages
+                are OCR'd automatically.
+              </p>
             </div>
             <Button type="button" onClick={() => setBillingModalOpen(true)} disabled={uploading}>
-              <Upload className="mr-2 h-4 w-4" />{uploading ? "Uploading…" : "Upload"}
+              <Upload className="mr-2 h-4 w-4" />
+              {uploading ? "Uploading…" : "Upload"}
             </Button>
           </div>
         </CardContent>
@@ -176,20 +235,37 @@ export function DocumentsPanel({
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium">{d.filename}</p>
                     <p className="text-xs text-muted-foreground">
-                      {d.mime_type} · {d.size_bytes ? Math.round(d.size_bytes / 1024) + " KB" : ""} · Click to view details
+                      {d.mime_type} · {d.size_bytes ? Math.round(d.size_bytes / 1024) + " KB" : ""}{" "}
+                      · Click to view details
                     </p>
                     {d.ocr_error && <p className="mt-1 text-xs text-destructive">{d.ocr_error}</p>}
                   </div>
                 </button>
                 <OcrBadge status={d.ocr_status} />
-                {d.ocr_status !== "done" && !ocrQueue.items.some((q) => q.id === d.id && (q.stage === "pending" || q.stage === "extracting" || q.stage === "ocr")) && (
-                  <Button size="sm" variant="outline" disabled={retryOcr.isPending} onClick={() => retryOcr.mutate(d)}>Retry OCR</Button>
-                )}
+                {d.ocr_status !== "done" &&
+                  !ocrQueue.items.some(
+                    (q) =>
+                      q.id === d.id &&
+                      (q.stage === "pending" || q.stage === "extracting" || q.stage === "ocr"),
+                  ) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={retryOcr.isPending}
+                      onClick={() => retryOcr.mutate(d)}
+                    >
+                      Retry OCR
+                    </Button>
+                  )}
                 <Button variant="ghost" size="icon" onClick={() => del.mutate(d.id)}>
                   <Trash2 className="h-4 w-4 text-muted-foreground" />
                 </Button>
               </CardContent>
-              {d.ocr_status === "done" && <div className="px-3 pb-3"><OcrReviewList documentId={d.id} onChanged={() => onChanged()} /></div>}
+              {d.ocr_status === "done" && (
+                <div className="px-3 pb-3">
+                  <OcrReviewList documentId={d.id} onChanged={() => onChanged()} />
+                </div>
+              )}
             </Card>
           ))}
         </div>
@@ -204,9 +280,12 @@ export function DocumentsPanel({
       <Card className={readyForCoding ? "border-primary/40 bg-primary/5" : ""}>
         <CardContent className="flex flex-wrap items-center justify-between gap-4 p-6">
           <div className="min-w-[240px] flex-1">
-            <h3 className="font-semibold">{hasReport ? "Re-run coding" : "Generate coding report"}</h3>
+            <h3 className="font-semibold">
+              {hasReport ? "Re-run coding" : "Generate coding report"}
+            </h3>
             <p className="text-sm text-muted-foreground">
-              Runs clinical extraction and the full coding pipeline (ICD-10, ICD-11, CPT, HCPCS, modifiers, units, DX pointers, validation).
+              Runs clinical extraction and the full coding pipeline (ICD-10, ICD-11, CPT, HCPCS,
+              modifiers, units, DX pointers, validation).
             </p>
           </div>
           <div className="w-full sm:w-60">
@@ -215,7 +294,10 @@ export function DocumentsPanel({
             </p>
             <Select
               value={payer}
-              onValueChange={(v) => { setPayer(v); setPayerMut.mutate(v); }}
+              onValueChange={(v) => {
+                setPayer(v);
+                setPayerMut.mutate(v);
+              }}
             >
               <SelectTrigger aria-label="Select payer for coding">
                 <SelectValue placeholder="Select payer (optional)" />
@@ -229,7 +311,8 @@ export function DocumentsPanel({
               </SelectContent>
             </Select>
             <p className="mt-1 text-[11px] text-muted-foreground">
-              Medicare plans check LCD/NCD articles; Commercial / General uses standard billing guidelines.
+              Medicare plans check LCD/NCD articles; Commercial / General uses standard billing
+              guidelines.
             </p>
           </div>
           <div className="flex w-full items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3 py-2 sm:w-60">
@@ -239,10 +322,27 @@ export function DocumentsPanel({
                 {sendFullText ? "Uses more tokens" : "Token saver: clinical sections only"}
               </p>
             </div>
-            <Switch checked={sendFullText} onCheckedChange={setSendFullText} aria-label="Send full text to AI" />
+            <Switch
+              checked={sendFullText}
+              onCheckedChange={setSendFullText}
+              aria-label="Send full text to AI"
+            />
           </div>
-          <Button disabled={!readyForCoding || code.isPending || ocrQueue.busy} onClick={() => code.mutate()}>
-            {code.isPending ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Coding…</> : <><PlayCircle className="mr-2 h-4 w-4" />{hasReport ? "Re-code" : "Run coding"}</>}
+          <Button
+            disabled={!readyForCoding || code.isPending || ocrQueue.busy}
+            onClick={() => code.mutate()}
+          >
+            {code.isPending ? (
+              <>
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Coding…
+              </>
+            ) : (
+              <>
+                <PlayCircle className="mr-2 h-4 w-4" />
+                {hasReport ? "Re-code" : "Run coding"}
+              </>
+            )}
           </Button>
         </CardContent>
       </Card>
@@ -251,9 +351,27 @@ export function DocumentsPanel({
 }
 
 function OcrBadge({ status }: { status: string }) {
-  if (status === "done") return <Badge variant="secondary" className="gap-1"><CheckCircle2 className="h-3 w-3" />OCR done</Badge>;
-  if (status === "processing") return <Badge variant="outline" className="gap-1"><Loader2 className="h-3 w-3 animate-spin" />OCR…</Badge>;
-  if (status === "error") return <Badge variant="destructive" className="gap-1"><AlertCircle className="h-3 w-3" />OCR error</Badge>;
+  if (status === "done")
+    return (
+      <Badge variant="secondary" className="gap-1">
+        <CheckCircle2 className="h-3 w-3" />
+        OCR done
+      </Badge>
+    );
+  if (status === "processing")
+    return (
+      <Badge variant="outline" className="gap-1">
+        <Loader2 className="h-3 w-3 animate-spin" />
+        OCR…
+      </Badge>
+    );
+  if (status === "error")
+    return (
+      <Badge variant="destructive" className="gap-1">
+        <AlertCircle className="h-3 w-3" />
+        OCR error
+      </Badge>
+    );
   return <Badge variant="outline">Pending</Badge>;
 }
 
@@ -288,15 +406,21 @@ function DocumentDetailDialog({
   });
 
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        if (!o) onClose();
+      }}
+    >
       <DialogContent className="max-w-3xl">
         <DialogHeader>
           <DialogTitle className="truncate">{data?.filename ?? "Document details"}</DialogTitle>
           <DialogDescription>
             {data ? (
               <span>
-                {data.mime_type} · {data.size_bytes ? Math.round(data.size_bytes / 1024) + " KB" : "—"} ·
-                {" "}Uploaded {new Date(data.created_at).toLocaleString()}
+                {data.mime_type} ·{" "}
+                {data.size_bytes ? Math.round(data.size_bytes / 1024) + " KB" : "—"} · Uploaded{" "}
+                {new Date(data.created_at).toLocaleString()}
                 {data.doc_type ? ` · ${data.doc_type}` : ""}
               </span>
             ) : (
@@ -331,7 +455,9 @@ function DocumentDetailDialog({
             )}
 
             <div>
-              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Extracted text</p>
+              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Extracted text
+              </p>
               <ScrollArea className="h-[400px] rounded-md border bg-muted/30 p-3">
                 <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed">
                   {data.ocr_text?.trim() || "No OCR text yet. Run or retry OCR to extract."}
@@ -342,7 +468,9 @@ function DocumentDetailDialog({
         )}
 
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Close</Button>
+          <Button variant="outline" onClick={onClose}>
+            Close
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -351,9 +479,21 @@ function DocumentDetailDialog({
 
 function ProcessingOverlay({ stage }: { stage: "uploading" | "coding" }) {
   const config = {
-    uploading: { title: "Uploading documents", desc: "Sending files to secure storage…", icon: Upload },
-    ocr: { title: "Running OCR", desc: "Transcribing your medical records page by page…", icon: ScanText },
-    coding: { title: "Coding in progress", desc: "Clinical extraction and full coding pipeline are running. Twice-checking for missed E&M / office visit codes…", icon: Sparkles },
+    uploading: {
+      title: "Uploading documents",
+      desc: "Sending files to secure storage…",
+      icon: Upload,
+    },
+    ocr: {
+      title: "Running OCR",
+      desc: "Transcribing your medical records page by page…",
+      icon: ScanText,
+    },
+    coding: {
+      title: "Coding in progress",
+      desc: "Clinical extraction and full coding pipeline are running. Twice-checking for missed E&M / office visit codes…",
+      icon: Sparkles,
+    },
   }[stage];
   const Icon = config.icon;
   return (
@@ -396,19 +536,33 @@ function OcrQueueCard({ items, onClear }: { items: QueueItem[]; onClear: () => v
         <div className="flex items-center justify-between">
           <h3 className="flex items-center gap-2 text-sm font-semibold">
             <ScanText className="h-4 w-4 text-primary" /> Browser OCR queue
-            <span className="text-xs font-normal text-muted-foreground">· runs locally, zero AI credits</span>
+            <span className="text-xs font-normal text-muted-foreground">
+              · runs locally, zero AI credits
+            </span>
           </h3>
-          {hasDone && <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={onClear}>Clear completed</Button>}
+          {hasDone && (
+            <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={onClear}>
+              Clear completed
+            </Button>
+          )}
         </div>
         {items.map((it) => (
           <div key={it.id} className="space-y-1">
             <div className="flex items-center justify-between gap-3 text-sm">
               <span className="min-w-0 flex-1 truncate">{it.name}</span>
               <Badge
-                variant={it.stage === "error" ? "destructive" : it.stage === "completed" ? "secondary" : "outline"}
+                variant={
+                  it.stage === "error"
+                    ? "destructive"
+                    : it.stage === "completed"
+                      ? "secondary"
+                      : "outline"
+                }
                 className="shrink-0 gap-1"
               >
-                {(it.stage === "extracting" || it.stage === "ocr") && <Loader2 className="h-3 w-3 animate-spin" />}
+                {(it.stage === "extracting" || it.stage === "ocr") && (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                )}
                 {it.stage === "completed" && <CheckCircle2 className="h-3 w-3" />}
                 {it.stage === "error" && <AlertCircle className="h-3 w-3" />}
                 {STAGE_LABEL[it.stage]}
@@ -417,12 +571,17 @@ function OcrQueueCard({ items, onClear }: { items: QueueItem[]; onClear: () => v
             <Progress value={it.pct} className="h-1.5" />
             <p className="text-[11px] text-muted-foreground">
               {it.stage === "error" && <span className="text-destructive">{it.error}</span>}
-              {(it.stage === "extracting" || it.stage === "ocr") && it.totalPages > 0 && `Page ${it.page} of ${it.totalPages}${it.message ? ` · ${it.message}` : ""}`}
+              {(it.stage === "extracting" || it.stage === "ocr") &&
+                it.totalPages > 0 &&
+                `Page ${it.page} of ${it.totalPages}${it.message ? ` · ${it.message}` : ""}`}
               {it.stage === "completed" && it.stats && (
                 <>
                   {it.stats.pageCount} page{it.stats.pageCount === 1 ? "" : "s"}
-                  {it.stats.ocrPages > 0 ? ` · ${it.stats.ocrPages} scanned page${it.stats.ocrPages === 1 ? "" : "s"} OCR'd` : " · native text only"}
-                  {it.stats.originalChars > 0 && !it.stats.fellBack &&
+                  {it.stats.ocrPages > 0
+                    ? ` · ${it.stats.ocrPages} scanned page${it.stats.ocrPages === 1 ? "" : "s"} OCR'd`
+                    : " · native text only"}
+                  {it.stats.originalChars > 0 &&
+                    !it.stats.fellBack &&
                     ` · token saver trimmed ${Math.max(0, Math.round((1 - it.stats.filteredChars / it.stats.originalChars) * 100))}%`}
                   {it.stats.fellBack && " · no clinical sections detected, full text kept"}
                 </>

@@ -48,7 +48,12 @@ import {
   testTursoConnection,
   testAiConnections,
 } from "@/lib/admin.functions";
-import { applyUpgradePack, listUpgradePacks, rollbackUpgradePack, testFreeApis } from "@/lib/upgrade.functions";
+import {
+  applyUpgradePack,
+  listUpgradePacks,
+  rollbackUpgradePack,
+  testFreeApis,
+} from "@/lib/upgrade.functions";
 import { supabase } from "@/integrations/supabase/client";
 import { PackageOpen, Undo2, UploadCloud } from "lucide-react";
 
@@ -122,7 +127,10 @@ export function AdminIntegrations() {
 
 function AiConnectionTester() {
   const testFn = useServerFn(testAiConnections);
-  const test = useMutation({ mutationFn: () => testFn(), onError: (e: Error) => toast.error(e.message) });
+  const test = useMutation({
+    mutationFn: () => testFn(),
+    onError: (e: Error) => toast.error(e.message),
+  });
   return (
     <Card>
       <CardHeader>
@@ -130,12 +138,17 @@ function AiConnectionTester() {
           <Zap className="h-5 w-5 text-primary" /> AI provider diagnostics
         </CardTitle>
         <p className="text-xs text-muted-foreground">
-          Sends a small JSON test request to K-EXAONE (1st priority), Gemini, and GroqCloud/xAI providers. API keys are never displayed.
+          Sends a small JSON test request to K-EXAONE (1st priority), Gemini, and GroqCloud/xAI
+          providers. API keys are never displayed.
         </p>
       </CardHeader>
       <CardContent className="space-y-3">
         <Button size="sm" variant="outline" onClick={() => test.mutate()} disabled={test.isPending}>
-          {test.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Zap className="mr-2 h-4 w-4" />}
+          {test.isPending ? (
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          ) : (
+            <Zap className="mr-2 h-4 w-4" />
+          )}
           Test connection
         </Button>
         {test.data && (
@@ -379,7 +392,8 @@ function KeyDialog({
     setSyncedFor(marker);
     if (open) {
       setLabel(
-        existing?.label ?? `${{ exaone: "K-EXAONE", gemini: "Gemini", jina: "Jina", umls: "UMLS", openfda: "openFDA", xai: "Grok" }[provider]} key ${nextPriority + 1}`,
+        existing?.label ??
+          `${{ exaone: "K-EXAONE", gemini: "Gemini", jina: "Jina", umls: "UMLS", openfda: "openFDA", xai: "Grok" }[provider]} key ${nextPriority + 1}`,
       );
       setApiKey("");
       setPriority(String(existing?.priority ?? nextPriority));
@@ -563,7 +577,9 @@ function TursoSettings() {
               onChange={(e) => setModel(e.target.value)}
               placeholder="gemini-3.5-flash-lite, gemini-2.5-flash, gemini-2.0-flash"
             />
-            <p className="text-xs text-muted-foreground">Optional fallback order; separate model names with commas.</p>
+            <p className="text-xs text-muted-foreground">
+              Optional fallback order; separate model names with commas.
+            </p>
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="c-state">Default state for Medicare coverage check (2 letters)</Label>
@@ -574,7 +590,9 @@ function TursoSettings() {
               onChange={(e) => setCovState(e.target.value.toUpperCase())}
               placeholder="NJ"
             />
-            <p className="text-xs text-muted-foreground">Used to pick the MAC when the record does not show the facility state.</p>
+            <p className="text-xs text-muted-foreground">
+              Used to pick the MAC when the record does not show the facility state.
+            </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -588,7 +606,11 @@ function TursoSettings() {
             )}
           </Button>
           <Button variant="outline" disabled={test.isPending} onClick={() => test.mutate()}>
-            {test.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Test database connection"}
+            {test.isPending ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              "Test database connection"
+            )}
           </Button>
           {cfg?.turso_token_set && (
             <Button variant="ghost" size="sm" onClick={() => save.mutate(true)}>
@@ -629,28 +651,44 @@ function TursoSettings() {
   );
 }
 
-
 function FreeApiTester() {
   const fn = useServerFn(testFreeApis);
   const m = useMutation({ mutationFn: () => fn(), onError: (e: Error) => toast.error(e.message) });
-  const label: Record<string, string> = { nppes: "NPPES NPI Registry (no key)", cms_mcd: "CMS Medicare Coverage Database (LCD/NCD, no key)", openfda: "openFDA NDC", umls: "UMLS / SNOMED (needs key)" };
+  const label: Record<string, string> = {
+    nppes: "NPPES NPI Registry (no key)",
+    cms_mcd: "CMS Medicare Coverage Database (LCD/NCD, no key)",
+    openfda: "openFDA NDC",
+    umls: "UMLS / SNOMED (needs key)",
+  };
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2"><Zap className="h-5 w-5 text-primary" /> Free public APIs</CardTitle>
+        <CardTitle className="flex items-center gap-2">
+          <Zap className="h-5 w-5 text-primary" /> Free public APIs
+        </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
         <p className="text-sm text-muted-foreground">
-          NPPES, CMS Coverage and openFDA need no key; UMLS needs the free NLM key above. Test connectivity from the server:
+          NPPES, CMS Coverage and openFDA need no key; UMLS needs the free NLM key above. Test
+          connectivity from the server:
         </p>
         <Button size="sm" variant="outline" onClick={() => m.mutate()} disabled={m.isPending}>
-          {m.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Zap className="mr-2 h-4 w-4" />} Test all
+          {m.isPending ? (
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          ) : (
+            <Zap className="mr-2 h-4 w-4" />
+          )}{" "}
+          Test all
         </Button>
         {m.data && (
           <ul className="space-y-1 text-sm">
             {Object.entries(m.data).map(([k, v]) => (
               <li key={k} className="flex items-center gap-2">
-                {v.ok ? <CheckCircle2 className="h-4 w-4 text-green-600" /> : <XCircle className="h-4 w-4 text-destructive" />}
+                {v.ok ? (
+                  <CheckCircle2 className="h-4 w-4 text-green-600" />
+                ) : (
+                  <XCircle className="h-4 w-4 text-destructive" />
+                )}
                 <span className="font-medium">{label[k] ?? k}</span>
                 <span className="text-muted-foreground">{v.detail}</span>
               </li>
@@ -679,13 +717,25 @@ function UpgradePacks() {
     try {
       const safe = file.name.replace(/[^A-Za-z0-9._-]/g, "_");
       const path = `packs/${Date.now()}-${safe}`;
-      const up = await supabase.storage.from("upgrade-packs").upload(path, file, { contentType: "application/zip", upsert: false });
+      const up = await supabase.storage
+        .from("upgrade-packs")
+        .upload(path, file, { contentType: "application/zip", upsert: false });
       if (up.error) throw new Error(up.error.message);
       toast.loading("Validating and applying…", { id: t });
       const r = await applyFn({ data: { storagePath: path, filename: file.name } });
-      if (r.status === "applied") toast.success(`${r.name} ${r.version} applied (${r.summary.applied.length} item(s))`, { id: t });
-      else if (r.status === "archived") toast.message("Full-project zip archived - redeploy it to activate the code changes.", { id: t });
-      else toast.error(`Not applied: ${r.summary.warnings[0] ?? r.summary.skipped[0]?.reason ?? "see history"}`, { id: t });
+      if (r.status === "applied")
+        toast.success(`${r.name} ${r.version} applied (${r.summary.applied.length} item(s))`, {
+          id: t,
+        });
+      else if (r.status === "archived")
+        toast.message("Full-project zip archived - redeploy it to activate the code changes.", {
+          id: t,
+        });
+      else
+        toast.error(
+          `Not applied: ${r.summary.warnings[0] ?? r.summary.skipped[0]?.reason ?? "see history"}`,
+          { id: t },
+        );
       refresh();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Upload failed", { id: t });
@@ -696,63 +746,120 @@ function UpgradePacks() {
 
   const rb = useMutation({
     mutationFn: (id: string) => rollbackFn({ data: { id } }),
-    onSuccess: () => { toast.success("Rolled back"); refresh(); },
+    onSuccess: () => {
+      toast.success("Rolled back");
+      refresh();
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2"><PackageOpen className="h-5 w-5 text-primary" /> Upgrade packs (upload .zip)</CardTitle>
+        <CardTitle className="flex items-center gap-2">
+          <PackageOpen className="h-5 w-5 text-primary" /> Upgrade packs (upload .zip)
+        </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">
-          Upload an upgrade <code>.zip</code> directly. A pack with a <code>manifest.json</code> is applied live: ICD-10-CM Excludes1 (CMS tabular XML), add-on code tables,
-          NCCI MUE/PTP CSVs (into Turso), CARC/RARC tables and prompt overrides. A full-project zip is archived for redeploy (server code cannot be swapped at runtime).
-          Pack contents are data only - nothing inside is executed.
+          Upload an upgrade <code>.zip</code> directly. A pack with a <code>manifest.json</code> is
+          applied live: ICD-10-CM Excludes1 (CMS tabular XML), add-on code tables, NCCI MUE/PTP CSVs
+          (into Turso), CARC/RARC tables and prompt overrides. A full-project zip is archived for
+          redeploy (server code cannot be swapped at runtime). Pack contents are data only - nothing
+          inside is executed.
         </p>
         <div>
-          <Label htmlFor="pack" className="sr-only">Upgrade zip</Label>
-          <Input id="pack" type="file" accept=".zip,application/zip" disabled={busy} onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ""; }} />
-          {busy && <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" /> Working…</p>}
+          <Label htmlFor="pack" className="sr-only">
+            Upgrade zip
+          </Label>
+          <Input
+            id="pack"
+            type="file"
+            accept=".zip,application/zip"
+            disabled={busy}
+            onChange={(e) => {
+              void onFile(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+          {busy && (
+            <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+              <Loader2 className="h-3 w-3 animate-spin" /> Working…
+            </p>
+          )}
         </div>
         {data && (
           <div className="rounded-md border p-3 text-xs text-muted-foreground">
-            Active rules: version <b>{data.active.rules_version}</b> · {data.active.excludes1} Excludes1 rules · {data.active.addons} add-on overrides · prompt overrides: {data.active.prompt_overrides.join(", ") || "none"}
+            Active rules: version <b>{data.active.rules_version}</b> · {data.active.excludes1}{" "}
+            Excludes1 rules · {data.active.addons} add-on overrides · prompt overrides:{" "}
+            {data.active.prompt_overrides.join(", ") || "none"}
           </div>
         )}
         <div className="space-y-2">
           {(data?.packs ?? []).map((p) => (
-            <div key={p.id} className="flex items-start justify-between gap-3 rounded-md border p-3 text-sm">
+            <div
+              key={p.id}
+              className="flex items-start justify-between gap-3 rounded-md border p-3 text-sm"
+            >
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <UploadCloud className="h-4 w-4 text-muted-foreground" />
                   <span className="font-medium">{p.name}</span>
                   <Badge variant="outline">{p.version}</Badge>
-                  <Badge variant={p.status === "applied" ? "default" : p.status === "failed" ? "destructive" : "secondary"}>{p.status}</Badge>
-                  <span className="text-xs text-muted-foreground">{new Date(p.created_at).toLocaleString()}</span>
+                  <Badge
+                    variant={
+                      p.status === "applied"
+                        ? "default"
+                        : p.status === "failed"
+                          ? "destructive"
+                          : "secondary"
+                    }
+                  >
+                    {p.status}
+                  </Badge>
+                  <span className="text-xs text-muted-foreground">
+                    {new Date(p.created_at).toLocaleString()}
+                  </span>
                 </div>
                 {p.error && <p className="mt-1 text-xs text-destructive">{p.error}</p>}
                 {Array.isArray(p.summary?.applied) && p.summary.applied.length > 0 && (
                   <ul className="mt-1 list-disc pl-5 text-xs text-muted-foreground">
-                    {p.summary.applied.map((a: { entry: string; detail: string }) => <li key={a.entry}>{a.detail}</li>)}
+                    {p.summary.applied.map((a: { entry: string; detail: string }) => (
+                      <li key={a.entry}>{a.detail}</li>
+                    ))}
                   </ul>
                 )}
                 {Array.isArray(p.summary?.skipped) && p.summary.skipped.length > 0 && (
                   <ul className="mt-1 list-disc pl-5 text-xs text-amber-600">
-                    {p.summary.skipped.map((a: { entry: string; reason: string }) => <li key={a.entry}>{a.entry}: {a.reason}</li>)}
+                    {p.summary.skipped.map((a: { entry: string; reason: string }) => (
+                      <li key={a.entry}>
+                        {a.entry}: {a.reason}
+                      </li>
+                    ))}
                   </ul>
                 )}
-                {Array.isArray(p.summary?.warnings) && p.summary.warnings.map((w: string) => <p key={w} className="mt-1 text-xs text-amber-600">{w}</p>)}
+                {Array.isArray(p.summary?.warnings) &&
+                  p.summary.warnings.map((w: string) => (
+                    <p key={w} className="mt-1 text-xs text-amber-600">
+                      {w}
+                    </p>
+                  ))}
               </div>
               {p.status === "applied" && (
-                <Button size="sm" variant="outline" disabled={rb.isPending} onClick={() => rb.mutate(p.id)}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={rb.isPending}
+                  onClick={() => rb.mutate(p.id)}
+                >
                   <Undo2 className="mr-1 h-4 w-4" /> Rollback
                 </Button>
               )}
             </div>
           ))}
-          {data && data.packs.length === 0 && <p className="text-sm text-muted-foreground">No packs uploaded yet.</p>}
+          {data && data.packs.length === 0 && (
+            <p className="text-sm text-muted-foreground">No packs uploaded yet.</p>
+          )}
         </div>
       </CardContent>
     </Card>

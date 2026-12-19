@@ -1,8 +1,28 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Stethoscope, LogOut, ShieldCheck, Eye, EyeOff, Moon, Sun, Timer, Search, LayoutDashboard } from "lucide-react";
+import {
+  Stethoscope,
+  LogOut,
+  ShieldCheck,
+  Eye,
+  EyeOff,
+  Moon,
+  Sun,
+  Timer,
+  Search,
+  LayoutDashboard,
+  UploadCloud,
+  FolderTree,
+  Code2,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { lookupCode } from "@/lib/lookup.functions";
 import { useServerFn } from "@tanstack/react-start";
@@ -25,6 +45,7 @@ export function AppHeader() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResult, setSearchResult] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
+  const [patientQuery, setPatientQuery] = useState("");
   useEffect(() => {
     setShowExtracted(localStorage.getItem("zc:show-extracted") === "1");
     applyTheme(localStorage.getItem("zc:theme") === "dark");
@@ -45,8 +66,16 @@ export function AppHeader() {
   // Inactivity session timeout: sign the user out after 30 idle minutes.
   useEffect(() => {
     let last = Date.now();
-    const bump = () => { last = Date.now(); };
-    const events: (keyof WindowEventMap)[] = ["mousemove", "keydown", "click", "scroll", "touchstart"];
+    const bump = () => {
+      last = Date.now();
+    };
+    const events: (keyof WindowEventMap)[] = [
+      "mousemove",
+      "keydown",
+      "click",
+      "scroll",
+      "touchstart",
+    ];
     events.forEach((e) => window.addEventListener(e, bump, { passive: true }));
     const check = window.setInterval(async () => {
       if (Date.now() - last >= IDLE_LIMIT_MS) {
@@ -94,56 +123,138 @@ export function AppHeader() {
       setSearching(false);
     }
   };
+  const submitPatientSearch = () => {
+    navigate({ to: "/patients", search: { q: patientQuery.trim() } });
+  };
+  const navLink =
+    "inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground";
+  const navActive = "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary";
   return (
-    <header className="border-b bg-card/70 backdrop-blur">
-      <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-3">
-        <Link to="/dashboard" className="flex items-center gap-2.5">
+    <header className="sticky top-0 z-40 border-b bg-card/80 backdrop-blur-xl supports-[backdrop-filter]:bg-card/70">
+      <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-2.5 sm:px-6">
+        <Link to="/dashboard" className="flex shrink-0 items-center gap-2.5">
           <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-primary to-primary/70 text-primary-foreground shadow-md shadow-primary/25">
             <Stethoscope className="h-4 w-4" />
           </div>
-          <div className="leading-tight">
+          <div className="hidden leading-tight sm:block">
             <span className="block font-semibold tracking-tight">ZenPro Coding</span>
-            <span className="block text-[9px] uppercase tracking-[0.2em] text-muted-foreground">AI Medical Coder</span>
+            <span className="block text-[9px] uppercase tracking-[0.2em] text-muted-foreground">
+              AI Medical Coder
+            </span>
           </div>
         </Link>
-        <div className="flex items-center gap-1">
-          <Link to="/dashboard">
-            <Button variant="ghost" size="sm">
-              <LayoutDashboard className="mr-2 h-4 w-4" />
-              Dashboard
+
+        <nav aria-label="Main" className="ml-2 hidden items-center gap-1 md:flex">
+          <Link to="/dashboard" className={navLink} activeProps={{ className: navActive }}>
+            <LayoutDashboard className="h-4 w-4" />
+            Dashboard
+          </Link>
+          <Link to="/cases" className={navLink} activeProps={{ className: navActive }}>
+            <UploadCloud className="h-4 w-4" />
+            Upload
+          </Link>
+          <Link to="/patients" className={navLink} activeProps={{ className: navActive }}>
+            <FolderTree className="h-4 w-4" />
+            Patient folders
+          </Link>
+          {isAdmin && (
+            <Link to="/admin" className={navLink} activeProps={{ className: navActive }}>
+              <ShieldCheck className="h-4 w-4" />
+              Admin
+            </Link>
+          )}
+        </nav>
+
+        <form
+          role="search"
+          className="relative ml-auto hidden w-full max-w-xs lg:block"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitPatientSearch();
+          }}
+        >
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={patientQuery}
+            onChange={(e) => setPatientQuery(e.target.value)}
+            placeholder="Search patients…"
+            aria-label="Search patients"
+            className="h-9 rounded-lg bg-muted/50 pl-9"
+          />
+        </form>
+
+        <div className="ml-auto flex items-center gap-0.5 lg:ml-0">
+          <Link to="/patients" className="md:hidden" aria-label="Patient folders">
+            <Button variant="ghost" size="icon" aria-label="Patient folders">
+              <FolderTree className="h-4 w-4" />
             </Button>
           </Link>
-          <Button variant="ghost" size="sm" onClick={() => setSearchOpen(true)} title="Code search — CPT, ICD-10, HCPCS">
-            <Search className="mr-1 h-4 w-4" />Code search
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setSearchOpen(true)}
+            title="Code search — CPT, ICD-10, HCPCS"
+          >
+            <Code2 className="h-4 w-4 sm:mr-1.5" />
+            <span className="hidden sm:inline">Code search</span>
           </Button>
-          <span className="mr-1 hidden items-center gap-1 text-[10px] text-muted-foreground sm:inline-flex" title="Auto sign-out after 30 minutes idle">
-            <Timer className="h-3 w-3" />30 min
+          <span
+            className="mx-1 hidden items-center gap-1 text-[10px] text-muted-foreground xl:inline-flex"
+            title="Auto sign-out after 30 minutes idle"
+          >
+            <Timer className="h-3 w-3" />
+            30 min
           </span>
-          <Button variant="ghost" size="icon" onClick={toggleTheme} title={dark ? "Switch to light mode" : "Switch to dark mode"}>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={toggleTheme}
+            title={dark ? "Switch to light mode" : "Switch to dark mode"}
+            aria-label="Toggle theme"
+          >
             {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </Button>
           <Button
             variant="ghost"
-            size="sm"
+            size="icon"
             onClick={toggleExtracted}
             title={showExtracted ? "Hide Extracted tab" : "Show Extracted tab"}
+            aria-label="Toggle Extracted tab"
           >
             {showExtracted ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
           </Button>
           {isAdmin && (
-            <Link to="/admin">
-              <Button variant="ghost" size="sm">
-                <ShieldCheck className="mr-2 h-4 w-4" />
-                Admin
+            <Link to="/admin" className="md:hidden" aria-label="Admin">
+              <Button variant="ghost" size="icon" aria-label="Admin">
+                <ShieldCheck className="h-4 w-4" />
               </Button>
             </Link>
           )}
           <Button variant="ghost" size="sm" onClick={signOut}>
-            <LogOut className="mr-2 h-4 w-4" />
-            Sign out
+            <LogOut className="h-4 w-4 sm:mr-1.5" />
+            <span className="hidden sm:inline">Sign out</span>
           </Button>
         </div>
       </div>
+
+      {/* Mobile navigation */}
+      <nav
+        aria-label="Main (mobile)"
+        className="flex gap-1 overflow-x-auto border-t px-3 py-1.5 md:hidden"
+      >
+        <Link to="/dashboard" className={navLink} activeProps={{ className: navActive }}>
+          <LayoutDashboard className="h-4 w-4" />
+          Dashboard
+        </Link>
+        <Link to="/cases" className={navLink} activeProps={{ className: navActive }}>
+          <UploadCloud className="h-4 w-4" />
+          Upload
+        </Link>
+        <Link to="/patients" className={navLink} activeProps={{ className: navActive }}>
+          <FolderTree className="h-4 w-4" />
+          Patients
+        </Link>
+      </nav>
 
       {/* Code search dialog */}
       <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
@@ -158,7 +269,9 @@ export function AppHeader() {
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") runSearch(); }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") runSearch();
+              }}
               placeholder="e.g. 99213, J1885, E11.9, or 'knee X-ray'"
             />
             <Button onClick={runSearch} disabled={searching || searchQuery.trim().length < 2}>

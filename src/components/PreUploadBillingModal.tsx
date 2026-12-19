@@ -125,7 +125,8 @@ export function PreUploadBillingModal({
                   </span>
                 </div>
                 <p className="text-xs text-zinc-500 leading-relaxed">
-                  Professional / Physician &amp; Outpatient Clinic Claims (CPT, HCPCS, POS, Modifiers).
+                  Professional / Physician &amp; Outpatient Clinic Claims (CPT, HCPCS, POS,
+                  Modifiers).
                 </p>
               </div>
               <div className="mt-4 text-xs font-semibold text-primary group-hover:translate-x-0.5 transition-transform">
@@ -222,9 +223,7 @@ export function PreUploadBillingModal({
                       }`}
                     >
                       <span>{plan}</span>
-                      <span className="text-[11px] text-primary font-medium">
-                        LCD / NCD Active
-                      </span>
+                      <span className="text-[11px] text-primary font-medium">LCD / NCD Active</span>
                     </button>
                   ))}
                 </div>
@@ -241,9 +240,7 @@ export function PreUploadBillingModal({
                 >
                   {COMMERCIAL_PAYER_OPTIONS.map((p) => (
                     <option key={p} value={p}>
-                      {p === "General"
-                        ? "General (Standard Billing Guidelines for All Payers)"
-                        : p}
+                      {p === "General" ? "General (Standard Billing Guidelines for All Payers)" : p}
                     </option>
                   ))}
                 </select>
