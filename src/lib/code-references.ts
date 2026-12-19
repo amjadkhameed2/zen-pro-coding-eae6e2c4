@@ -35,5 +35,7 @@ export function filterCodingReferences(references: readonly CodingReference[]): 
 }
 
 export function formatCodingReferences(references: readonly CodingReference[]): string {
-  return references.map((reference) => `- [${reference.title}](${reference.url}): ${reference.snippet}`).join("\n");
+  return references
+    .map((reference) => `- [${reference.title}](${reference.url}): ${reference.snippet}`)
+    .join("\n");
 }

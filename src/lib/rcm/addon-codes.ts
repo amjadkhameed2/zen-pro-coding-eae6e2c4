@@ -10,22 +10,58 @@ export type AddOnRule = { addon: string; primaries: string[]; note?: string };
 export const BUILTIN_ADDONS: AddOnRule[] = [
   // Critical care & prolonged E/M
   { addon: "99292", primaries: ["99291"], note: "Critical care, each additional 30 minutes" },
-  { addon: "99417", primaries: ["99205", "99215"], note: "Prolonged outpatient E/M (CPT); Medicare uses G2212" },
+  {
+    addon: "99417",
+    primaries: ["99205", "99215"],
+    note: "Prolonged outpatient E/M (CPT); Medicare uses G2212",
+  },
   { addon: "G2212", primaries: ["99205", "99215"], note: "Medicare prolonged outpatient E/M" },
-  { addon: "99418", primaries: ["99223", "99233", "99236", "99255", "99306", "99310"], note: "Prolonged inpatient E/M" },
-  { addon: "99415", primaries: ["99212", "99213", "99214", "99215"], note: "Prolonged clinical staff service, first hour" },
-  { addon: "99416", primaries: ["99415"], note: "Prolonged clinical staff service, each additional 30 minutes" },
+  {
+    addon: "99418",
+    primaries: ["99223", "99233", "99236", "99255", "99306", "99310"],
+    note: "Prolonged inpatient E/M",
+  },
+  {
+    addon: "99415",
+    primaries: ["99212", "99213", "99214", "99215"],
+    note: "Prolonged clinical staff service, first hour",
+  },
+  {
+    addon: "99416",
+    primaries: ["99415"],
+    note: "Prolonged clinical staff service, each additional 30 minutes",
+  },
 
   // Immunization administration add-ons
-  { addon: "90461", primaries: ["90460"], note: "Immunization admin with counseling, each additional vaccine/toxoid component" },
-  { addon: "90472", primaries: ["90471", "90473"], note: "Immunization admin, each additional vaccine (percutaneous/IM/SQ)" },
-  { addon: "90474", primaries: ["90471", "90473"], note: "Immunization admin, each additional vaccine (intranasal/oral)" },
+  {
+    addon: "90461",
+    primaries: ["90460"],
+    note: "Immunization admin with counseling, each additional vaccine/toxoid component",
+  },
+  {
+    addon: "90472",
+    primaries: ["90471", "90473"],
+    note: "Immunization admin, each additional vaccine (percutaneous/IM/SQ)",
+  },
+  {
+    addon: "90474",
+    primaries: ["90471", "90473"],
+    note: "Immunization admin, each additional vaccine (intranasal/oral)",
+  },
 
   // Integumentary & Mohs
   { addon: "11001", primaries: ["11000"], note: "Debridement of extensive eczematous skin" },
   { addon: "11008", primaries: ["11004", "11005", "11006"] },
-  { addon: "11045", primaries: ["11042"], note: "Debridement, subcutaneous tissue, each additional 20 sq cm" },
-  { addon: "11046", primaries: ["11043"], note: "Debridement, muscle and/or fascia, each additional 20 sq cm" },
+  {
+    addon: "11045",
+    primaries: ["11042"],
+    note: "Debridement, subcutaneous tissue, each additional 20 sq cm",
+  },
+  {
+    addon: "11046",
+    primaries: ["11043"],
+    note: "Debridement, muscle and/or fascia, each additional 20 sq cm",
+  },
   { addon: "11047", primaries: ["11044"], note: "Debridement, bone, each additional 20 sq cm" },
   { addon: "11103", primaries: ["11102"], note: "Tangential skin biopsy, each additional lesion" },
   { addon: "11105", primaries: ["11104"], note: "Punch skin biopsy, each additional lesion" },
@@ -52,15 +88,35 @@ export const BUILTIN_ADDONS: AddOnRule[] = [
   { addon: "64495", primaries: ["64493", "64494"] },
 
   // Infusions, psychiatry & sedation
-  { addon: "96361", primaries: ["96360", "96365", "96409", "96413"], note: "IV hydration infusion, each additional hour" },
+  {
+    addon: "96361",
+    primaries: ["96360", "96365", "96409", "96413"],
+    note: "IV hydration infusion, each additional hour",
+  },
   { addon: "96366", primaries: ["96365"], note: "Each additional hour therapeutic infusion" },
-  { addon: "96367", primaries: ["96365", "96374", "96409", "96413"], note: "Additional sequential infusion of a new substance/drug" },
+  {
+    addon: "96367",
+    primaries: ["96365", "96374", "96409", "96413"],
+    note: "Additional sequential infusion of a new substance/drug",
+  },
   { addon: "96368", primaries: ["96365", "96374", "96409", "96413"], note: "Concurrent infusion" },
-  { addon: "96375", primaries: ["96365", "96374", "96409", "96413"], note: "Each additional sequential IV push of a new substance/drug" },
+  {
+    addon: "96375",
+    primaries: ["96365", "96374", "96409", "96413"],
+    note: "Each additional sequential IV push of a new substance/drug",
+  },
   { addon: "96415", primaries: ["96413"], note: "Chemo infusion, each additional hour" },
   { addon: "96411", primaries: ["96409"], note: "Chemo IV push, each additional drug" },
-  { addon: "90785", primaries: ["90791", "90792", "90832", "90834", "90837", "90853"], note: "Interactive complexity" },
-  { addon: "99153", primaries: ["99152", "99155", "99156"], note: "Moderate sedation, each additional 15 min" },
+  {
+    addon: "90785",
+    primaries: ["90791", "90792", "90832", "90834", "90837", "90853"],
+    note: "Interactive complexity",
+  },
+  {
+    addon: "99153",
+    primaries: ["99152", "99155", "99156"],
+    note: "Moderate sedation, each additional 15 min",
+  },
 ];
 
 const HEURISTIC =
@@ -87,7 +143,12 @@ export function mergeAddOnRules(extra: AddOnRule[] = []): Map<string, AddOnRule>
 }
 
 export function checkAddOnCodes(
-  lines: Array<{ line?: number | null; code: string; description?: string | null; modifiers?: string[] }>,
+  lines: Array<{
+    line?: number | null;
+    code: string;
+    description?: string | null;
+    modifiers?: string[];
+  }>,
   extraRules: AddOnRule[] = [],
 ): AddOnFinding[] {
   const rules = mergeAddOnRules(extraRules);

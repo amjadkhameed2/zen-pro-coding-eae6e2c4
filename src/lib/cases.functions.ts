@@ -8,7 +8,9 @@ export const listCases = createServerFn({ method: "GET" })
   .handler(async ({ context }) => {
     const { data, error } = await context.supabase
       .from("cases")
-      .select("id, title, patient_ref, document_number, date_of_service, specialty, payer, status, updated_at")
+      .select(
+        "id, title, patient_ref, document_number, date_of_service, specialty, payer, status, created_at, updated_at",
+      )
       .order("updated_at", { ascending: false });
     if (error) throw new Error(error.message);
     return data ?? [];
@@ -40,7 +42,8 @@ export const getCase = createServerFn({ method: "POST" })
     ]);
     if (c.error) throw new Error(c.error.message);
     // RLS hides other users' rows — an empty result means "not yours".
-    if (!c.data) throw new Error("403 — Not allowed: this record belongs to another user or does not exist.");
+    if (!c.data)
+      throw new Error("403 — Not allowed: this record belongs to another user or does not exist.");
     return {
       caseRow: c.data,
       documents: docs.data ?? [],
@@ -144,7 +147,11 @@ export const deleteCase = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     // 1. Verify owner or admin permission
     const [{ data: caseRow, error: caseLookupError }, { data: adminRole }] = await Promise.all([
-      context.supabase.from("cases").select("id, user_id, title").eq("id", data.caseId).maybeSingle(),
+      context.supabase
+        .from("cases")
+        .select("id, user_id, title")
+        .eq("id", data.caseId)
+        .maybeSingle(),
       context.supabase
         .from("user_roles")
         .select("role")

@@ -58,7 +58,8 @@ export function problemsLevel(problems: Problem[]): { level: MdmLevel; why: stri
   const mod = problems.find((p) => PROBLEM_LEVEL[p.type] === "moderate");
   if (mod) return { level: "moderate", why: `Moderate: ${labelProblem(mod)}` };
   const stableChronic = problems.filter((p) => p.type === "stable_chronic").length;
-  if (stableChronic >= 2) return { level: "moderate", why: `Moderate: ${stableChronic} stable chronic illnesses` };
+  if (stableChronic >= 2)
+    return { level: "moderate", why: `Moderate: ${stableChronic} stable chronic illnesses` };
   const low = problems.find((p) => PROBLEM_LEVEL[p.type] === "low");
   if (low) return { level: "low", why: `Low: ${labelProblem(low)}` };
   const minor = problems.length;
@@ -66,7 +67,8 @@ export function problemsLevel(problems: Problem[]): { level: MdmLevel; why: stri
     ? { level: "low", why: `Low: ${minor} self-limited or minor problems` }
     : { level: "straightforward", why: "Minimal: 1 self-limited or minor problem" };
 }
-const labelProblem = (p: Problem) => `${p.label ? p.label + " - " : ""}${p.type.replace(/_/g, " ")}`;
+const labelProblem = (p: Problem) =>
+  `${p.label ? p.label + " - " : ""}${p.type.replace(/_/g, " ")}`;
 
 // -------------------------------------------------------------------- data
 export type DataInput = {
@@ -86,18 +88,29 @@ export function dataLevel(d: DataInput): { level: MdmLevel; why: string } {
     (d.independent_historian ? 1 : 0);
   const cat1Moderate = cat1Items >= 3;
   const cat1Limited =
-    (d.external_notes_sources ?? 0) + (d.unique_tests_reviewed ?? 0) + (d.unique_tests_ordered ?? 0) >= 2;
+    (d.external_notes_sources ?? 0) +
+      (d.unique_tests_reviewed ?? 0) +
+      (d.unique_tests_ordered ?? 0) >=
+    2;
   const cat2 = !!d.independent_interpretation;
   const cat3 = !!d.external_discussion;
   const metCategories = [cat1Moderate, cat2, cat3].filter(Boolean).length;
 
-  if (metCategories >= 2) return { level: "high", why: `Extensive: ${metCategories} of 3 data categories met` };
+  if (metCategories >= 2)
+    return { level: "high", why: `Extensive: ${metCategories} of 3 data categories met` };
   if (metCategories === 1) {
-    const which = cat1Moderate ? `Category 1 (${cat1Items} items)` : cat2 ? "Category 2 (independent interpretation)" : "Category 3 (external discussion)";
+    const which = cat1Moderate
+      ? `Category 1 (${cat1Items} items)`
+      : cat2
+        ? "Category 2 (independent interpretation)"
+        : "Category 3 (external discussion)";
     return { level: "moderate", why: `Moderate: ${which}` };
   }
   if (cat1Limited || d.independent_historian)
-    return { level: "low", why: `Limited: ${d.independent_historian && !cat1Limited ? "independent historian" : "2 notes/tests reviewed or ordered"}` };
+    return {
+      level: "low",
+      why: `Limited: ${d.independent_historian && !cat1Limited ? "independent historian" : "2 notes/tests reviewed or ordered"}`,
+    };
   return { level: "straightforward", why: "Minimal/none: no qualifying data" };
 }
 
@@ -119,10 +132,19 @@ export type RiskInput = {
 export function riskLevel(r: RiskInput): { level: MdmLevel; why: string } {
   const high = (
     [
-      ["drug_therapy_intensive_toxicity_monitoring", "drug therapy requiring intensive monitoring for toxicity"],
-      ["elective_major_surgery_with_risk_factors", "elective major surgery with identified risk factors"],
+      [
+        "drug_therapy_intensive_toxicity_monitoring",
+        "drug therapy requiring intensive monitoring for toxicity",
+      ],
+      [
+        "elective_major_surgery_with_risk_factors",
+        "elective major surgery with identified risk factors",
+      ],
       ["emergency_major_surgery", "decision for emergency major surgery"],
-      ["decision_hospitalization_or_escalation", "decision regarding hospitalization / escalation of hospital-level care"],
+      [
+        "decision_hospitalization_or_escalation",
+        "decision regarding hospitalization / escalation of hospital-level care",
+      ],
       ["dnr_or_de_escalation_poor_prognosis", "DNR / de-escalation because of poor prognosis"],
       ["parenteral_controlled_substances", "parenteral controlled substances"],
     ] as const
@@ -131,13 +153,23 @@ export function riskLevel(r: RiskInput): { level: MdmLevel; why: string } {
   const mod = (
     [
       ["prescription_drug_management", "prescription drug management"],
-      ["minor_surgery_with_risk_factors", "decision for minor surgery with identified risk factors"],
-      ["elective_major_surgery_no_risk_factors", "decision for elective major surgery without risk factors"],
-      ["sdoh_limits_diagnosis_or_treatment", "social determinants of health limit diagnosis/treatment"],
+      [
+        "minor_surgery_with_risk_factors",
+        "decision for minor surgery with identified risk factors",
+      ],
+      [
+        "elective_major_surgery_no_risk_factors",
+        "decision for elective major surgery without risk factors",
+      ],
+      [
+        "sdoh_limits_diagnosis_or_treatment",
+        "social determinants of health limit diagnosis/treatment",
+      ],
     ] as const
   ).find(([k]) => r[k]);
   if (mod) return { level: "moderate", why: `Moderate: ${mod[1]}` };
-  if (r.otc_drugs_or_minor_procedure_low_risk) return { level: "low", why: "Low: OTC drugs / low-risk minor procedure" };
+  if (r.otc_drugs_or_minor_procedure_low_risk)
+    return { level: "low", why: "Low: OTC drugs / low-risk minor procedure" };
   return { level: "straightforward", why: "Minimal risk" };
 }
 
@@ -155,33 +187,60 @@ const CODES: Record<EmCategory, Record<MdmLevel, string>> = {
 };
 
 const TIME: Record<string, number> = {
-  "99202": 15, "99203": 30, "99204": 45, "99205": 60,
-  "99212": 10, "99213": 20, "99214": 30, "99215": 40,
-  "99221": 40, "99222": 55, "99223": 75,
-  "99231": 25, "99232": 35, "99233": 50,
-  "99304": 25, "99305": 35, "99306": 45,
-  "99307": 10, "99308": 15, "99309": 30, "99310": 45,
-  "99242": 20, "99243": 30, "99244": 40, "99245": 55,
-  "99252": 35, "99253": 45, "99254": 60, "99255": 80,
+  "99202": 15,
+  "99203": 30,
+  "99204": 45,
+  "99205": 60,
+  "99212": 10,
+  "99213": 20,
+  "99214": 30,
+  "99215": 40,
+  "99221": 40,
+  "99222": 55,
+  "99223": 75,
+  "99231": 25,
+  "99232": 35,
+  "99233": 50,
+  "99304": 25,
+  "99305": 35,
+  "99306": 45,
+  "99307": 10,
+  "99308": 15,
+  "99309": 30,
+  "99310": 45,
+  "99242": 20,
+  "99243": 30,
+  "99244": 40,
+  "99245": 55,
+  "99252": 35,
+  "99253": 45,
+  "99254": 60,
+  "99255": 80,
 };
 
 export const E_M_CODES_BY_CATEGORY = CODES;
 export const emCodeTimeMinutes = (code: string): number | null => TIME[code] ?? null;
 
 export function categoryOfCode(code: string): EmCategory | null {
-  for (const [cat, levels] of Object.entries(CODES) as Array<[EmCategory, Record<MdmLevel, string>]>)
+  for (const [cat, levels] of Object.entries(CODES) as Array<
+    [EmCategory, Record<MdmLevel, string>]
+  >)
     if (Object.values(levels).includes(code)) return cat;
   return null;
 }
 
-export function levelByTime(category: EmCategory, minutes: number): { code: string; level: MdmLevel } | null {
+export function levelByTime(
+  category: EmCategory,
+  minutes: number,
+): { code: string; level: MdmLevel } | null {
   if (category === "ed") return null;
   const codes = CODES[category];
   let best: { code: string; level: MdmLevel } | null = null;
   for (const lvl of ORDER) {
     const code = codes[lvl];
     const need = TIME[code];
-    if (need !== undefined && minutes >= need && (!best || TIME[code]! >= (TIME[best.code] ?? 0))) best = { code, level: lvl };
+    if (need !== undefined && minutes >= need && (!best || TIME[code]! >= (TIME[best.code] ?? 0)))
+      best = { code, level: lvl };
   }
   return best;
 }
@@ -196,13 +255,21 @@ export function prolongedService(args: {
     const threshold = medicare ? (code === "99205" ? 89 : 69) : code === "99205" ? 75 : 55;
     if (totalMinutes < threshold) return null;
     const units = Math.floor((totalMinutes - threshold) / 15) + 1;
-    return { code: medicare ? "G2212" : "99417", units, note: `${medicare ? "Medicare" : "CPT"} prolonged service starts at ${threshold} min total time.` };
+    return {
+      code: medicare ? "G2212" : "99417",
+      units,
+      note: `${medicare ? "Medicare" : "CPT"} prolonged service starts at ${threshold} min total time.`,
+    };
   }
   if (code === "99223" || code === "99233") {
     const threshold = code === "99223" ? 90 : 65;
     if (medicare) return null;
     if (totalMinutes < threshold) return null;
-    return { code: "99418", units: Math.floor((totalMinutes - threshold) / 15) + 1, note: `99418 starts at ${threshold} min total time.` };
+    return {
+      code: "99418",
+      units: Math.floor((totalMinutes - threshold) / 15) + 1,
+      note: `99418 starts at ${threshold} min total time.`,
+    };
   }
   return null;
 }
@@ -250,28 +317,39 @@ export function computeEmLevel(input: MdmInput): EmResult {
 
   const rawMinutes = input.total_time_minutes ?? null;
   const carve = Math.max(0, input.separately_reported_minutes ?? 0);
-  const minutes = rawMinutes !== null && rawMinutes > 0 ? Math.max(0, rawMinutes - carve) : rawMinutes;
+  const minutes =
+    rawMinutes !== null && rawMinutes > 0 ? Math.max(0, rawMinutes - carve) : rawMinutes;
   const byTime = minutes && minutes > 0 ? levelByTime(input.category, minutes) : null;
   const time = byTime && minutes ? { minutes, code: byTime.code, level: byTime.level } : null;
 
-  const useTime = !!time && (TIME[time.code] ?? 0) > (TIME[mdmCode] ?? -1) && rank(time.level) > rank(level);
+  const useTime =
+    !!time && (TIME[time.code] ?? 0) > (TIME[mdmCode] ?? -1) && rank(time.level) > rank(level);
   const recommended = useTime
     ? { code: time!.code, basis: "time" as const }
     : { code: mdmCode, basis: "MDM" as const };
 
   const prolonged =
     minutes && minutes > 0
-      ? prolongedService({ code: recommended.code, totalMinutes: minutes, ...(input.medicare ? { medicare: true } : {}) })
+      ? prolongedService({
+          code: recommended.code,
+          totalMinutes: minutes,
+          ...(input.medicare ? { medicare: true } : {}),
+        })
       : null;
 
   const rationale = [
     `Problems -> ${p.level} (${p.why})`,
     `Data -> ${d.level} (${d.why})`,
     `Risk -> ${r.level} (${r.why})`,
-    ...(input.documented_mdm_level ? [`Explicit documented MDM: ${input.documented_mdm_level}`] : []),
+    ...(input.documented_mdm_level
+      ? [`Explicit documented MDM: ${input.documented_mdm_level}`]
+      : []),
     `MDM = ${level} -> ${mdmCode}`,
   ];
-  if (carve > 0 && rawMinutes) rationale.push(`Documented total ${rawMinutes} min minus ${carve} min for separately reported services = ${minutes} min countable E/M time`);
+  if (carve > 0 && rawMinutes)
+    rationale.push(
+      `Documented total ${rawMinutes} min minus ${carve} min for separately reported services = ${minutes} min countable E/M time`,
+    );
   if (time) rationale.push(`Total time ${time.minutes} min supports ${time.code}`);
   rationale.push(`Selected ${recommended.code} by ${recommended.basis}`);
   if (prolonged) rationale.push(`Add ${prolonged.code} x${prolonged.units} (${prolonged.note})`);
@@ -300,15 +378,24 @@ export function auditReportedEm(
 ): { status: "match" | "upcoded" | "undercoded" | "category_mismatch"; message: string } {
   const cat = categoryOfCode(reported);
   if (!cat || cat !== result.category)
-    return { status: "category_mismatch", message: `${reported} is not in the ${result.category} family.` };
+    return {
+      status: "category_mismatch",
+      message: `${reported} is not in the ${result.category} family.`,
+    };
   if (reported === result.recommended.code)
     return { status: "match", message: `${reported} matches ${result.recommended.basis}.` };
   const rep = levelRankOf(cat, reported);
-  const sup = Math.max(levelRankOf(cat, result.recommended.code), levelRankOf(cat, result.mdm.code));
+  const sup = Math.max(
+    levelRankOf(cat, result.recommended.code),
+    levelRankOf(cat, result.mdm.code),
+  );
   if (rep > sup)
     return {
       status: "upcoded",
       message: `${reported} is higher than the documentation supports: MDM -> ${result.mdm.code}${result.time ? `, time -> ${result.time.code}` : ""}.`,
     };
-  return { status: "undercoded", message: `Documentation supports ${result.recommended.code} (${result.recommended.basis}); ${reported} is lower.` };
+  return {
+    status: "undercoded",
+    message: `Documentation supports ${result.recommended.code} (${result.recommended.basis}); ${reported} is lower.`,
+  };
 }

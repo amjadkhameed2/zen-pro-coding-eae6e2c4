@@ -29,7 +29,11 @@ export const getDashboard = createServerFn({ method: "GET" })
     const { supabase, userId } = context;
 
     const [profileRes, rolesRes] = await Promise.all([
-      supabase.from("profiles").select("email, display_name, practice").eq("id", userId).maybeSingle(),
+      supabase
+        .from("profiles")
+        .select("email, display_name, practice")
+        .eq("id", userId)
+        .maybeSingle(),
       supabase.from("user_roles").select("role").eq("user_id", userId),
     ]);
     const isAdmin = (rolesRes.data ?? []).some((r) => r.role === "admin");
@@ -64,7 +68,9 @@ export const getDashboard = createServerFn({ method: "GET" })
     const weekAgo = Date.now() - 7 * 24 * 3600 * 1000;
     const stats = {
       total: cases.length,
-      coded: cases.filter((c) => c.status === "coded" || c.status === "reviewed" || c.status === "exported").length,
+      coded: cases.filter(
+        (c) => c.status === "coded" || c.status === "reviewed" || c.status === "exported",
+      ).length,
       inProgress: cases.filter((c) => c.status === "processing" || c.status === "draft").length,
       reviewed: cases.filter((c) => c.status === "reviewed" || c.status === "exported").length,
       last7: cases.filter((c) => new Date(c.created_at).getTime() >= weekAgo).length,
@@ -110,8 +116,32 @@ export const getDashboard = createServerFn({ method: "GET" })
       cases: byPractice.get(pr.name) ?? 0,
     }));
 
+    // Cases created per day for the last 14 days (local server date, oldest first)
+    const activity = Array.from({ length: 14 }, (_, i) => {
+      const d = new Date();
+      d.setHours(0, 0, 0, 0);
+      d.setDate(d.getDate() - (13 - i));
+      return { date: d.toISOString().slice(0, 10), count: 0 };
+    });
+    const dayIndex = new Map(activity.map((a, i) => [a.date, i]));
+    for (const c of cases) {
+      const idx = dayIndex.get(new Date(c.created_at).toISOString().slice(0, 10));
+      if (idx !== undefined) activity[idx]!.count += 1;
+    }
+
+    const statusCounts = ["draft", "processing", "coded", "reviewed", "exported"].map((status) => ({
+      status,
+      count: cases.filter((c) => c.status === status).length,
+    }));
+    const patientCount = new Set(
+      cases.map((c) => (c.patient_ref ?? "").trim().toLowerCase()).filter(Boolean),
+    ).size;
+
     return {
       isAdmin,
+      activity,
+      statusCounts,
+      patientCount,
       me: {
         email: profileRes.data?.email ?? null,
         displayName: profileRes.data?.display_name ?? null,
@@ -122,7 +152,9 @@ export const getDashboard = createServerFn({ method: "GET" })
       recentCases: cases.slice(0, 8),
       userRows: isAdmin ? userRows : [],
       practiceSummary: isAdmin ? practiceSummary : [],
-      pendingApprovals: isAdmin ? profiles.filter((p) => p.approval_status === "pending").length : 0,
+      pendingApprovals: isAdmin
+        ? profiles.filter((p) => p.approval_status === "pending").length
+        : 0,
     };
   });
 

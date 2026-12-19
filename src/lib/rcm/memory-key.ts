@@ -9,7 +9,14 @@
 // Every record carries effective_year / valid_until so last year's revised or
 // deleted codes expire automatically (ICD-10-CM: Oct 1, CPT/HCPCS: Jan 1).
 
-export type PlanType = "commercial" | "medicare" | "medicare_advantage" | "medicaid" | "workers_comp" | "self_pay" | "other";
+export type PlanType =
+  | "commercial"
+  | "medicare"
+  | "medicare_advantage"
+  | "medicaid"
+  | "workers_comp"
+  | "self_pay"
+  | "other";
 export type AgeBand = "0-1" | "2-12" | "13-17" | "18-39" | "40-64" | "65-74" | "75+" | "unknown";
 
 export type MemoryKeyParts = {
@@ -26,11 +33,16 @@ export type MemoryKeyParts = {
 };
 
 export const normalizePayer = (name: string): string =>
-  name.toLowerCase().replace(/\b(of|the|inc|llc|co|corp|insurance|health|plan|plans)\b/g, " ").replace(/[^a-z0-9]+/g, "").slice(0, 40) || "unknown";
+  name
+    .toLowerCase()
+    .replace(/\b(of|the|inc|llc|co|corp|insurance|health|plan|plans)\b/g, " ")
+    .replace(/[^a-z0-9]+/g, "")
+    .slice(0, 40) || "unknown";
 
 export function inferPlanType(payerName: string): PlanType {
   const p = payerName.toLowerCase();
-  if (/medicare advantage|\bmapd?\b|humana gold|wellcare|\bmedicare adv/.test(p)) return "medicare_advantage";
+  if (/medicare advantage|\bmapd?\b|humana gold|wellcare|\bmedicare adv/.test(p))
+    return "medicare_advantage";
   if (/medicaid|chip\b|amerigroup|molina/.test(p)) return "medicaid";
   if (/medicare|cms|noridian|novitas|palmetto|cgs|wps|first coast|ngs/.test(p)) return "medicare";
   if (/workers?\W*comp|\bwc\b/.test(p)) return "workers_comp";
@@ -58,7 +70,10 @@ export const genderOf = (g: string | null | undefined): "M" | "F" | "O" | "U" =>
 };
 
 /** CPT/HCPCS year = calendar year; ICD-10-CM fiscal year runs Oct 1 - Sep 30. */
-export function codeYearsForDos(dos: string | Date | null | undefined, fallback = new Date()): { cptYear: number; icdFiscalYear: number } {
+export function codeYearsForDos(
+  dos: string | Date | null | undefined,
+  fallback = new Date(),
+): { cptYear: number; icdFiscalYear: number } {
   const d = dos ? new Date(dos) : fallback;
   const dt = Number.isNaN(d.getTime()) ? fallback : d;
   const y = dt.getUTCFullYear();
@@ -72,7 +87,8 @@ export function validUntilFor(cptYear: number, icdFiscalYear: number): string {
   return new Date(Math.min(cptEnd, icdEnd)).toISOString().slice(0, 10);
 }
 
-const canon = (xs: string[] | undefined) => [...new Set((xs ?? []).map((x) => x.trim().toUpperCase()).filter(Boolean))].sort();
+const canon = (xs: string[] | undefined) =>
+  [...new Set((xs ?? []).map((x) => x.trim().toUpperCase()).filter(Boolean))].sort();
 
 export function keyString(parts: MemoryKeyParts, withCpt: boolean): string {
   const base = [
@@ -93,7 +109,9 @@ async function sha256Hex(input: string): Promise<string> {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function buildMemoryKeys(parts: MemoryKeyParts): Promise<{ contextHash: string; keyHash: string; keyString: string }> {
+export async function buildMemoryKeys(
+  parts: MemoryKeyParts,
+): Promise<{ contextHash: string; keyHash: string; keyString: string }> {
   return {
     contextHash: await sha256Hex(keyString(parts, false)),
     keyHash: await sha256Hex(keyString(parts, true)),
@@ -110,7 +128,10 @@ export type MemoryRow = {
 };
 
 /** Trust grade used to decide whether the validation LLM pass can be skipped. */
-export function gradeMemory(rows: MemoryRow[], today = new Date().toISOString().slice(0, 10)): "trusted" | "cautionary" | "unknown" {
+export function gradeMemory(
+  rows: MemoryRow[],
+  today = new Date().toISOString().slice(0, 10),
+): "trusted" | "cautionary" | "unknown" {
   const live = rows.filter((r) => !r.valid_until || r.valid_until >= today);
   const neg = live.filter((r) => r.kind === "negative").reduce((s, r) => s + r.denied_count, 0);
   const paid = live.filter((r) => r.kind === "trusted").reduce((s, r) => s + r.paid_count, 0);

@@ -165,7 +165,14 @@ export function trimMedicalText(input: string | string[]): FilterResult {
       if (KEEP_LINE.test(line) || SERVICE_LINE.test(line)) out.push(line);
       continue;
     }
-    if (!keep && h.kind === "none" && line.trim().length > 3 && line.trim().length <= 60 && line.trim() === line.trim().toUpperCase() && /[A-Z]{3}/.test(line)) {
+    if (
+      !keep &&
+      h.kind === "none" &&
+      line.trim().length > 3 &&
+      line.trim().length <= 60 &&
+      line.trim() === line.trim().toUpperCase() &&
+      /[A-Z]{3}/.test(line)
+    ) {
       keep = true;
       out.push(line);
       continue;

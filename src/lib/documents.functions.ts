@@ -32,7 +32,10 @@ export const registerDocument = createServerFn({ method: "POST" })
       .select("id")
       .single();
     if (error) throw new Error(error.message);
-    await writeAudit(context.supabase, context.userId, "document.uploaded", "document", row.id, { caseId: data.caseId, filename: data.filename });
+    await writeAudit(context.supabase, context.userId, "document.uploaded", "document", row.id, {
+      caseId: data.caseId,
+      filename: data.filename,
+    });
     return { id: row.id };
   });
 
@@ -50,7 +53,15 @@ export const saveClientOcr = createServerFn({ method: "POST" })
         pageCount: z.number().int().nonnegative().optional(),
         ocrPages: z.number().int().nonnegative().optional(),
         error: z.string().max(1000).optional(),
-        ocrReview: z.object({ engine: z.string(), totalLines: z.number(), criticalFlags: z.number(), flagged: z.array(z.record(z.string(), z.unknown())).max(2000) }).passthrough().optional(),
+        ocrReview: z
+          .object({
+            engine: z.string(),
+            totalLines: z.number(),
+            criticalFlags: z.number(),
+            flagged: z.array(z.record(z.string(), z.unknown())).max(2000),
+          })
+          .passthrough()
+          .optional(),
       })
       .parse(d),
   )
@@ -68,11 +79,17 @@ export const saveClientOcr = createServerFn({ method: "POST" })
       patch["ocr_error"] = null;
     }
     if (data.status === "done") patch["ocr_review"] = data.ocrReview ?? null;
-    let { error } = await context.supabase.from("case_documents").update(patch as never).eq("id", data.documentId);
+    let { error } = await context.supabase
+      .from("case_documents")
+      .update(patch as never)
+      .eq("id", data.documentId);
     if (error && /ocr_review/.test(error.message)) {
-      // db-upgrades/0004 not applied yet: save OCR text anyway.
+      // the 0004 RCM upgrade migration is not applied yet: save OCR text anyway.
       delete patch["ocr_review"];
-      ({ error } = await context.supabase.from("case_documents").update(patch as never).eq("id", data.documentId));
+      ({ error } = await context.supabase
+        .from("case_documents")
+        .update(patch as never)
+        .eq("id", data.documentId));
     }
     if (error) throw new Error(error.message);
     return { ok: true };
@@ -81,18 +98,40 @@ export const saveClientOcr = createServerFn({ method: "POST" })
 /** Coder reviews a low-confidence OCR line: the corrected text replaces the original line in the stored text. */
 export const resolveOcrFlag = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ documentId: z.string().uuid(), flagIndex: z.number().int().min(0), correctedText: z.string().max(2000) }).parse(d))
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        documentId: z.string().uuid(),
+        flagIndex: z.number().int().min(0),
+        correctedText: z.string().max(2000),
+      })
+      .parse(d),
+  )
   .handler(async ({ data, context }) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const sb = context.supabase as any;
-    const { data: doc, error } = await sb.from("case_documents").select("ocr_text, filtered_text, ocr_review").eq("id", data.documentId).maybeSingle();
+    const { data: doc, error } = await sb
+      .from("case_documents")
+      .select("ocr_text, filtered_text, ocr_review")
+      .eq("id", data.documentId)
+      .maybeSingle();
     if (error) throw new Error(error.message);
-    const review = doc?.ocr_review as { flagged?: Array<{ text: string }>; resolved?: number[] } | null;
+    const review = doc?.ocr_review as {
+      flagged?: Array<{ text: string }>;
+      resolved?: number[];
+    } | null;
     const flag = review?.flagged?.[data.flagIndex];
     if (!doc || !review || !flag) throw new Error("OCR flag not found");
     const swap = (t: string | null) => (t ? t.replace(flag.text, data.correctedText) : t);
     const resolved = [...new Set([...(review.resolved ?? []), data.flagIndex])];
-    const { error: upErr } = await sb.from("case_documents").update({ ocr_text: swap(doc.ocr_text), filtered_text: swap(doc.filtered_text), ocr_review: { ...review, resolved } }).eq("id", data.documentId);
+    const { error: upErr } = await sb
+      .from("case_documents")
+      .update({
+        ocr_text: swap(doc.ocr_text),
+        filtered_text: swap(doc.filtered_text),
+        ocr_review: { ...review, resolved },
+      })
+      .eq("id", data.documentId);
     if (upErr) throw new Error(upErr.message);
     return { ok: true, remaining: (review.flagged?.length ?? 0) - resolved.length };
   });
@@ -102,10 +141,24 @@ export const getOcrReview = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ documentId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data: doc } = await (context.supabase as any).from("case_documents").select("ocr_review").eq("id", data.documentId).maybeSingle();
-    const r = (doc?.ocr_review ?? null) as { flagged?: Array<{ text: string; page?: number; issues: Array<{ pass1: string; pass2?: string; critical: boolean; reason: string }> }>; resolved?: number[]; criticalFlags?: number } | null;
-    return { // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      review: r as any };
+    const { data: doc } = await (context.supabase as any)
+      .from("case_documents")
+      .select("ocr_review")
+      .eq("id", data.documentId)
+      .maybeSingle();
+    const r = (doc?.ocr_review ?? null) as {
+      flagged?: Array<{
+        text: string;
+        page?: number;
+        issues: Array<{ pass1: string; pass2?: string; critical: boolean; reason: string }>;
+      }>;
+      resolved?: number[];
+      criticalFlags?: number;
+    } | null;
+    return {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      review: r as any,
+    };
   });
 
 // Short-lived signed URL so the browser can re-download a stored file for a retry.
@@ -113,9 +166,15 @@ export const getDocumentUrl = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => z.object({ documentId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
-    const { data: doc } = await context.supabase.from("case_documents").select("storage_path, mime_type, filename").eq("id", data.documentId).maybeSingle();
+    const { data: doc } = await context.supabase
+      .from("case_documents")
+      .select("storage_path, mime_type, filename")
+      .eq("id", data.documentId)
+      .maybeSingle();
     if (!doc) throw new Error("Document not found");
-    const { data: signed, error } = await context.supabase.storage.from("case-documents").createSignedUrl(doc.storage_path, 600);
+    const { data: signed, error } = await context.supabase.storage
+      .from("case-documents")
+      .createSignedUrl(doc.storage_path, 600);
     if (error || !signed) throw new Error(error?.message ?? "Failed to sign URL");
     return { url: signed.signedUrl, mime_type: doc.mime_type, filename: doc.filename };
   });
@@ -126,7 +185,9 @@ export const getDocumentDetail = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const { data: doc, error } = await context.supabase
       .from("case_documents")
-      .select("id, filename, mime_type, size_bytes, doc_type, ocr_status, ocr_error, ocr_text, storage_path, created_at")
+      .select(
+        "id, filename, mime_type, size_bytes, doc_type, ocr_status, ocr_error, ocr_text, storage_path, created_at",
+      )
       .eq("id", data.documentId)
       .maybeSingle();
     if (error) throw new Error(error.message);
@@ -151,8 +212,18 @@ export const deleteDocument = createServerFn({ method: "POST" })
     if (doc?.storage_path) {
       await context.supabase.storage.from("case-documents").remove([doc.storage_path]);
     }
-    const { error } = await context.supabase.from("case_documents").delete().eq("id", data.documentId);
+    const { error } = await context.supabase
+      .from("case_documents")
+      .delete()
+      .eq("id", data.documentId);
     if (error) throw new Error(error.message);
-    await writeAudit(context.supabase, context.userId, "document.deleted", "document", data.documentId, null);
+    await writeAudit(
+      context.supabase,
+      context.userId,
+      "document.deleted",
+      "document",
+      data.documentId,
+      null,
+    );
     return { ok: true };
   });

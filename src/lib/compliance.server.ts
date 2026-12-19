@@ -14,7 +14,28 @@ const str = (v: unknown) => (v == null ? "" : String(v).trim());
 
 export type ComplianceFinding = {
   severity: "error" | "warning" | "info";
-  area: "cpt" | "modifier" | "ncci" | "mue" | "hcpcs" | "icd10" | "rxnorm" | "excludes1" | "addon" | "em_level" | "context" | "dx_guard" | "pointer" | "g2211" | "clia" | "ecg" | "global" | "missed_charge" | "coverage" | "evidence";
+  area:
+    | "cpt"
+    | "modifier"
+    | "ncci"
+    | "mue"
+    | "hcpcs"
+    | "icd10"
+    | "rxnorm"
+    | "excludes1"
+    | "addon"
+    | "em_level"
+    | "context"
+    | "dx_guard"
+    | "pointer"
+    | "g2211"
+    | "clia"
+    | "ecg"
+    | "global"
+    | "missed_charge"
+    | "coverage"
+    | "evidence"
+    | "stale_text";
   line?: number | null;
   code?: string;
   message: string;
@@ -40,7 +61,15 @@ export type ComplianceResult = {
   summary: { errors: number; warnings: number };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   rcm?: { em: any; em_audit: any; rules_version: string };
-  coverage?: { checked: boolean; reason?: string; state?: string; contractors?: string[]; articles?: number; evaluated?: number; supported?: number };
+  coverage?: {
+    checked: boolean;
+    reason?: string;
+    state?: string;
+    contractors?: string[];
+    articles?: number;
+    evaluated?: number;
+    supported?: number;
+  };
   checked_at: string;
 };
 
@@ -58,7 +87,52 @@ type Report = {
 const PRICING_MODS = new Set(["26", "TC", "50", "51", "80", "82", "AS"]);
 const X_MODS = new Set(["59", "XE", "XS", "XP", "XU"]);
 // NCCI-associated modifiers that legitimately satisfy a modifier-indicator-1 edit (E/M + procedure uses 25/24/57 etc.).
-const NCCI_ASSOC_MODS = new Set(["24", "25", "27", "57", "58", "78", "79", "91", "59", "XE", "XS", "XP", "XU", "LT", "RT", "LC", "LD", "LM", "RC", "RI", "FA", "TA", "E1", "E2", "E3", "E4", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9"]);
+const NCCI_ASSOC_MODS = new Set([
+  "24",
+  "25",
+  "27",
+  "57",
+  "58",
+  "78",
+  "79",
+  "91",
+  "59",
+  "XE",
+  "XS",
+  "XP",
+  "XU",
+  "LT",
+  "RT",
+  "LC",
+  "LD",
+  "LM",
+  "RC",
+  "RI",
+  "FA",
+  "TA",
+  "E1",
+  "E2",
+  "E3",
+  "E4",
+  "F1",
+  "F2",
+  "F3",
+  "F4",
+  "F5",
+  "F6",
+  "F7",
+  "F8",
+  "F9",
+  "T1",
+  "T2",
+  "T3",
+  "T4",
+  "T5",
+  "T6",
+  "T7",
+  "T8",
+  "T9",
+]);
 
 async function resolveCoverageState(extracted: unknown): Promise<string | null> {
   const enc = (extracted as { encounter?: { facility_state?: string | null } } | null)?.encounter;
@@ -68,7 +142,9 @@ async function resolveCoverageState(extracted: unknown): Promise<string | null> 
     const { getConfig } = await import("./config.server");
     const d = ((await getConfig("coverage_default_state")) ?? "").trim().toUpperCase();
     return /^[A-Z]{2}$/.test(d) ? d : null;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 function placeholders(n: number) {
@@ -147,13 +223,38 @@ export async function runComplianceChecks(opts: {
         // PFS status indicators: I = not valid for Medicare (another code is used), N = non-covered,
         // X = excluded from the PFS because another fee schedule pays it (clinical lab CLFS, DME, drugs...). X is NOT an error.
         if (status === "I") {
-          findings.push({ severity: "warning", area: "cpt", line: l.line, code: l.code, message: `${l.code} has Medicare status I (not valid for Medicare purposes; Medicare uses another code).`, suggestion: "Check the Medicare-specific replacement code (often a G-code) if the payer is Medicare." });
+          findings.push({
+            severity: "warning",
+            area: "cpt",
+            line: l.line,
+            code: l.code,
+            message: `${l.code} has Medicare status I (not valid for Medicare purposes; Medicare uses another code).`,
+            suggestion:
+              "Check the Medicare-specific replacement code (often a G-code) if the payer is Medicare.",
+          });
         } else if (status === "N") {
-          findings.push({ severity: "warning", area: "cpt", line: l.line, code: l.code, message: `${l.code} has Medicare status N (non-covered service).`, suggestion: "For Medicare, check ABN / GY-GA modifier requirements. Other payers may cover it." });
+          findings.push({
+            severity: "warning",
+            area: "cpt",
+            line: l.line,
+            code: l.code,
+            message: `${l.code} has Medicare status N (non-covered service).`,
+            suggestion:
+              "For Medicare, check ABN / GY-GA modifier requirements. Other payers may cover it.",
+          });
         } else if (status === "X") {
           const n = Number(l.code);
           const lab = /^\d{5}$/.test(l.code) && n >= 80000 && n <= 89999;
-          findings.push({ severity: "info", area: "cpt", line: l.line, code: l.code, message: `${l.code} is not paid under the Physician Fee Schedule (status X); it is paid under ${lab ? "the Clinical Laboratory Fee Schedule (CLFS)" : "another fee schedule"}.${lab ? " It is billable; the PFS RVU/dollar estimate does not apply." : ""}`, suggestion: lab ? "CLIA-waived tests need modifier QW." : "No action unless the payer says otherwise." });
+          findings.push({
+            severity: "info",
+            area: "cpt",
+            line: l.line,
+            code: l.code,
+            message: `${l.code} is not paid under the Physician Fee Schedule (status X); it is paid under ${lab ? "the Clinical Laboratory Fee Schedule (CLFS)" : "another fee schedule"}.${lab ? " It is billable; the PFS RVU/dollar estimate does not apply." : ""}`,
+            suggestion: lab
+              ? "CLIA-waived tests need modifier QW."
+              : "No action unless the payer says otherwise.",
+          });
         }
         const glob = str(row["glob_days"]);
         if (["010", "090"].includes(glob)) {
@@ -277,14 +378,29 @@ export async function runComplianceChecks(opts: {
       if (codes.length > 1) {
         const edited = new Set<string>();
         try {
-          const ptp2 = await turso.execute({ sql: `SELECT column_2 FROM ncci_ptp_edits WHERE column_1 IN (${placeholders(codes.length)}) AND column_2 IN (${placeholders(codes.length)}) AND TRIM(modifier) = '1'`, args: [...codes, ...codes] });
+          const ptp2 = await turso.execute({
+            sql: `SELECT column_2 FROM ncci_ptp_edits WHERE column_1 IN (${placeholders(codes.length)}) AND column_2 IN (${placeholders(codes.length)}) AND TRIM(modifier) = '1'`,
+            args: [...codes, ...codes],
+          });
           for (const r of ptp2.rows) edited.add(str(r["column_2"]).toUpperCase());
           for (const l of lines) {
-            if (l.modifiers.some((m) => ["59", "XE", "XS", "XP", "XU"].includes(m)) && !edited.has(l.code)) {
-              findings.push({ severity: "warning", area: "modifier", line: l.line, code: l.code, message: `Modifier ${l.modifiers.filter((m) => ["59", "XE", "XS", "XP", "XU"].includes(m)).join("/")} on ${l.code} is not required: no active NCCI edit on this claim lists ${l.code} as a column-2 code.`, suggestion: "Remove the modifier unless a payer-specific rule requires it." });
+            if (
+              l.modifiers.some((m) => ["59", "XE", "XS", "XP", "XU"].includes(m)) &&
+              !edited.has(l.code)
+            ) {
+              findings.push({
+                severity: "warning",
+                area: "modifier",
+                line: l.line,
+                code: l.code,
+                message: `Modifier ${l.modifiers.filter((m) => ["59", "XE", "XS", "XP", "XU"].includes(m)).join("/")} on ${l.code} is not required: no active NCCI edit on this claim lists ${l.code} as a column-2 code.`,
+                suggestion: "Remove the modifier unless a payer-specific rule requires it.",
+              });
             }
           }
-        } catch { /* best-effort */ }
+        } catch {
+          /* best-effort */
+        }
       }
 
       // 3. MUE limits
@@ -314,17 +430,49 @@ export async function runComplianceChecks(opts: {
       // 3b. Medicare coverage: LCD Billing & Coding Articles for the provider's state (MAC). Advisory only.
       try {
         if (/medicare/i.test(opts.payer ?? "")) {
-          const state = (opts.state || (await resolveCoverageState(opts.extracted)) || "").toUpperCase();
+          const state = (
+            opts.state ||
+            (await resolveCoverageState(opts.extracted)) ||
+            ""
+          ).toUpperCase();
           if (!dos) result.coverage = { checked: false, reason: "no date of service" };
-          else if (!/^[A-Z]{2}$/.test(state)) result.coverage = { checked: false, reason: "provider state not known (set a default state in Admin -> Integrations, or the note must show the facility state)" };
+          else if (!/^[A-Z]{2}$/.test(state))
+            result.coverage = {
+              checked: false,
+              reason:
+                "provider state not known (set a default state in Admin -> Integrations, or the note must show the facility state)",
+            };
           else {
             const { runCoverageCheck } = await import("./coverage.server");
-            const cov = await runCoverageCheck(turso as never, { report: opts.report as never, dos, state });
-            result.coverage = { checked: cov.checked, ...(cov.reason ? { reason: cov.reason } : {}), state, ...(cov.contractors ? { contractors: cov.contractors } : {}), ...(cov.articles != null ? { articles: cov.articles } : {}), ...(cov.evaluated != null ? { evaluated: cov.evaluated } : {}), ...(cov.supported != null ? { supported: cov.supported } : {}) };
-            for (const f of cov.findings) findings.push({ severity: f.severity, area: "coverage", line: f.line, code: f.code, message: f.message, ...(f.suggestion ? { suggestion: f.suggestion } : {}), ...(f.fix ? { fix: f.fix } : {}) });
+            const cov = await runCoverageCheck(turso as never, {
+              report: opts.report as never,
+              dos,
+              state,
+            });
+            result.coverage = {
+              checked: cov.checked,
+              ...(cov.reason ? { reason: cov.reason } : {}),
+              state,
+              ...(cov.contractors ? { contractors: cov.contractors } : {}),
+              ...(cov.articles != null ? { articles: cov.articles } : {}),
+              ...(cov.evaluated != null ? { evaluated: cov.evaluated } : {}),
+              ...(cov.supported != null ? { supported: cov.supported } : {}),
+            };
+            for (const f of cov.findings)
+              findings.push({
+                severity: f.severity,
+                area: "coverage",
+                line: f.line,
+                code: f.code,
+                message: f.message,
+                ...(f.suggestion ? { suggestion: f.suggestion } : {}),
+                ...(f.fix ? { fix: f.fix } : {}),
+              });
           }
         }
-      } catch { /* best-effort: coverage tables may not be loaded yet */ }
+      } catch {
+        /* best-effort: coverage tables may not be loaded yet */
+      }
 
       // 4. HCPCS II status & coverage
       const hcpcsCodes = codes.filter((c) => /^[A-V]\d{4}$/.test(c));
@@ -476,7 +624,12 @@ export async function runComplianceChecks(opts: {
     const { runRcmRules } = await import("./rcm/rcm-checks");
     const { getRules } = await import("./rcm/rules-store.server");
     const rules = await getRules();
-    const rcm = runRcmRules({ report: opts.report as never, extracted: opts.extracted, excludes1: rules.excludes1, addons: rules.addons });
+    const rcm = runRcmRules({
+      report: opts.report as never,
+      extracted: opts.extracted,
+      excludes1: rules.excludes1,
+      addons: rules.addons,
+    });
     findings.push(...rcm.findings);
     result.rcm = { em: rcm.em, em_audit: rcm.emAudit, rules_version: rules.version };
   } catch {

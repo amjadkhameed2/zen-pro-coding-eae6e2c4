@@ -8,6 +8,7 @@ import {
   computeEmLevel,
   auditReportedEm,
   categoryOfCode,
+  E_M_CODES_BY_CATEGORY,
   type EmResult,
   type EmCategory,
   type MdmLevel,
@@ -87,15 +88,8 @@ export function resolveFirstPassEmFromText(args: {
     else category = "office_established";
   }
 
-  const mapByCategory: Record<EmCategory, Record<MdmLevel, string>> = {
-    office_new: { straightforward: "99202", low: "99203", moderate: "99204", high: "99205" },
-    office_established: { straightforward: "99212", low: "99213", moderate: "99214", high: "99215" },
-    hospital_initial: { straightforward: "99221", low: "99221", moderate: "99222", high: "99223" },
-    hospital_subsequent: { straightforward: "99231", low: "99231", moderate: "99232", high: "99233" },
-    ed: { straightforward: "99282", low: "99283", moderate: "99284", high: "99285" },
-    consult_outpatient: { straightforward: "99242", low: "99243", moderate: "99244", high: "99245" },
-    consult_inpatient: { straightforward: "99252", low: "99253", moderate: "99254", high: "99255" },
-  };
+  // Single source of truth for E/M codes (includes consult_office + nursing facility categories).
+  const mapByCategory: Record<EmCategory, Record<MdmLevel, string>> = E_M_CODES_BY_CATEGORY;
 
   const table = mapByCategory[category];
   if (!table) return null;
@@ -120,13 +114,20 @@ export function inferEmCategoryFromText(
   fallbackCode?: string,
 ): EmCategory | null {
   const norm = recordText.toLowerCase().replace(/\s+/g, " ");
-  const mdm = isRec(extracted) && isRec(extracted["mdm_inputs"]) ? (extracted["mdm_inputs"] as MdmInputs) : null;
+  const mdm =
+    isRec(extracted) && isRec(extracted["mdm_inputs"])
+      ? (extracted["mdm_inputs"] as MdmInputs)
+      : null;
 
   if (/\b(emergency\s+department|ed\s+visit|er\s+visit)\b/.test(norm)) return "ed";
-  if (/\b(initial\s+hospital|admitted\s+to\s+inpatient|inpatient\s+admission)\b/.test(norm)) return "hospital_initial";
-  if (/\b(subsequent\s+hospital|hospital\s+progress\s+note)\b/.test(norm)) return "hospital_subsequent";
-  if (/\b(new\s+patient|new\s+to\s+this\s+(?:practice|clinic|urgent\s+care|office))\b/.test(norm)) return "office_new";
-  if (/\b(established\s+patient|follow[- ]up\s+visit|return\s+visit)\b/.test(norm)) return "office_established";
+  if (/\b(initial\s+hospital|admitted\s+to\s+inpatient|inpatient\s+admission)\b/.test(norm))
+    return "hospital_initial";
+  if (/\b(subsequent\s+hospital|hospital\s+progress\s+note)\b/.test(norm))
+    return "hospital_subsequent";
+  if (/\b(new\s+patient|new\s+to\s+this\s+(?:practice|clinic|urgent\s+care|office))\b/.test(norm))
+    return "office_new";
+  if (/\b(established\s+patient|follow[- ]up\s+visit|return\s+visit)\b/.test(norm))
+    return "office_established";
 
   if (mdm?.em_category) return mdm.em_category;
   return fallbackCode ? categoryOfCode(fallbackCode) : null;
@@ -138,21 +139,34 @@ export function computeReportEm(
   extracted: unknown,
   medicare?: boolean,
   recordText = "",
-): { em: EmResult; audit: ReturnType<typeof auditReportedEm>; reportedCode: string; lineIndex: number } | null {
+  opts: { elementsOnly?: boolean } = {},
+): {
+  em: EmResult;
+  audit: ReturnType<typeof auditReportedEm>;
+  reportedCode: string;
+  lineIndex: number;
+} | null {
   const procs = (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec);
-  const mdm = isRec(extracted) && isRec(extracted["mdm_inputs"]) ? (extracted["mdm_inputs"] as MdmInputs) : null;
+  const mdm =
+    isRec(extracted) && isRec(extracted["mdm_inputs"])
+      ? (extracted["mdm_inputs"] as MdmInputs)
+      : null;
   const lineIndex = procs.findIndex((p) => categoryOfCode(s(p["cpt"] || p["hcpcs"]).toUpperCase()));
   if (lineIndex < 0) return null;
 
   const reportedCode = s(procs[lineIndex]!["cpt"] || procs[lineIndex]!["hcpcs"]).toUpperCase();
   const explicitKeyword = recordText ? extractExplicitMdmKeyword(recordText) : null;
-  const effectiveDocLevel = explicitKeyword ?? mdm?.documented_level ?? null;
+  // elementsOnly: count the MDM elements WITHOUT letting a provider-stated level lift the result,
+  // so callers can tell when the documented level is higher than what the elements support.
+  const effectiveDocLevel = opts.elementsOnly
+    ? null
+    : (explicitKeyword ?? mdm?.documented_level ?? null);
 
   if (!mdm && !effectiveDocLevel) return null;
 
   const category = recordText
     ? inferEmCategoryFromText(recordText, extracted, reportedCode)
-    : (mdm?.em_category as EmCategory | null) ?? categoryOfCode(reportedCode);
+    : ((mdm?.em_category as EmCategory | null) ?? categoryOfCode(reportedCode));
   if (!category) return null;
 
   const em = computeEmLevel({
@@ -161,7 +175,8 @@ export function computeReportEm(
     data: mdm?.data ?? {},
     risk: mdm?.risk ?? {},
     total_time_minutes: mdm?.total_time_minutes ?? null,
-    separately_reported_minutes: mdm?.separately_reported_minutes ?? carveMinutesFromProcedures(procs),
+    separately_reported_minutes:
+      mdm?.separately_reported_minutes ?? carveMinutesFromProcedures(procs),
     documented_mdm_level: effectiveDocLevel,
     ...(medicare ? { medicare: true } : {}),
   });
@@ -178,7 +193,7 @@ export function computeReportEm(
       em.mdm.level = effectiveDocLevel;
       em.mdm.code = direct.code;
       em.recommended.code = direct.code;
-      em.recommended.basis = "mdm";
+      em.recommended.basis = "MDM";
     }
   }
 
@@ -192,7 +207,11 @@ export function runRcmRules(args: {
   addons?: AddOnRule[];
   medicare?: boolean;
   recordText?: string;
-}): { findings: RcmFinding[]; em: EmResult | null; emAudit: ReturnType<typeof auditReportedEm> | null } {
+}): {
+  findings: RcmFinding[];
+  em: EmResult | null;
+  emAudit: ReturnType<typeof auditReportedEm> | null;
+} {
   const findings: RcmFinding[] = [];
   const report = args.report;
   const dx = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
@@ -208,11 +227,14 @@ export function runRcmRules(args: {
       area: "excludes1",
       code: `${c.a} / ${c.b}`,
       message: c.message,
-      suggestion: "Query the provider whether the conditions are unrelated, otherwise report only the supported one.",
+      suggestion:
+        "Query the provider whether the conditions are unrelated, otherwise report only the supported one.",
     });
 
   // 1b. Known high-frequency ICD-10 mistakes
-  const inpatient = procs.some((p) => /^(21|51|61)$/.test(s(p["place_of_service"]).replace(/\D/g, "")));
+  const inpatient = procs.some((p) =>
+    /^(21|51|61)$/.test(s(p["place_of_service"]).replace(/\D/g, "")),
+  );
   for (const g of checkDxGuards(
     dx
       .map((d) => ({
@@ -249,13 +271,18 @@ export function runRcmRules(args: {
       line: f.line ?? null,
       code: f.code,
       message: f.message,
-      ...(f.primaries ? { suggestion: `Add one of ${f.primaries.join(", ")} or remove ${f.code}.` } : {}),
+      ...(f.primaries
+        ? { suggestion: `Add one of ${f.primaries.join(", ")} or remove ${f.code}.` }
+        : {}),
     });
 
   // 3. E/M level audit from structured MDM inputs + explicit documented MDM level
   let em: EmResult | null = null;
   let emAudit: ReturnType<typeof auditReportedEm> | null = null;
-  const mdm = isRec(args.extracted) && isRec(args.extracted["mdm_inputs"]) ? (args.extracted["mdm_inputs"] as MdmInputs) : null;
+  const mdm =
+    isRec(args.extracted) && isRec(args.extracted["mdm_inputs"])
+      ? (args.extracted["mdm_inputs"] as MdmInputs)
+      : null;
   const reportedEm = lines.find((l) => categoryOfCode(l.code));
   const explicitKeyword = args.recordText ? extractExplicitMdmKeyword(args.recordText) : null;
   const effectiveDocLevel = explicitKeyword ?? mdm?.documented_level ?? null;
@@ -266,16 +293,26 @@ export function runRcmRules(args: {
       em = computed.em;
       emAudit = computed.audit;
       const docLevel = effectiveDocLevel ?? "";
+      // Compare against the elements-only result: the documented level must not be able to hide its own mismatch.
+      const elementsOnly = docLevel
+        ? computeReportEm(report, args.extracted, args.medicare, args.recordText ?? "", {
+            elementsOnly: true,
+          })
+        : null;
       const held =
-        emAudit.status === "upcoded" && /^(moderate|high)$/.test(docLevel) && heldByStatement(reportedEm.code, docLevel);
+        !!elementsOnly &&
+        elementsOnly.audit.status === "upcoded" &&
+        /^(moderate|high)$/.test(docLevel) &&
+        heldByStatement(reportedEm.code, docLevel);
       if (held)
         findings.push({
           severity: "warning",
           area: "em_level",
           line: reportedEm.line,
           code: reportedEm.code,
-          message: `${reportedEm.code}: the provider documents ${docLevel} MDM, but the element count reaches only ${em.recommended.code}. Level kept; verify the problem/risk rating.`,
-          suggestion: "Confirm the problem addressed (threat to life or bodily function?) and the risk, or lower the level.",
+          message: `${reportedEm.code}: the provider documents ${docLevel} MDM, but the element count reaches only ${elementsOnly!.em.recommended.code}. Level kept; verify the problem/risk rating.`,
+          suggestion:
+            "Confirm the problem addressed (threat to life or bodily function?) and the risk, or lower the level.",
         });
       else if (emAudit.status === "upcoded")
         findings.push({
@@ -316,7 +353,8 @@ export function runRcmRules(args: {
       severity: "info",
       area: "em_level",
       code: reportedEm.code,
-      message: "E/M level could not be audited deterministically: no structured MDM inputs were extracted.",
+      message:
+        "E/M level could not be audited deterministically: no structured MDM inputs were extracted.",
     });
   }
 

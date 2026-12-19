@@ -47,14 +47,22 @@ export const BUILTIN_EXCLUDES1: Excludes1Rule[] = [
   ...["E08", "E09", "E10", "E11", "E13"].flatMap((c) =>
     ["E08", "E09", "E10", "E11", "E13"]
       .filter((o) => o !== c)
-      .map((o) => ({ code: c, excludes: o, note: "Diabetes mellitus categories are mutually exclusive" })),
+      .map((o) => ({
+        code: c,
+        excludes: o,
+        note: "Diabetes mellitus categories are mutually exclusive",
+      })),
   ),
   { code: "F32", excludes: "F33", note: "Single-episode vs recurrent depressive disorder" },
   { code: "F33", excludes: "F32", note: "Recurrent vs single-episode depressive disorder" },
   { code: "F32", excludes: "F31", note: "Depressive episode vs bipolar disorder" },
   { code: "F33", excludes: "F31", note: "Recurrent depressive disorder vs bipolar disorder" },
   { code: "J44", excludes: "J43", note: "COPD vs emphysema without chronic bronchitis" },
-  { code: "I10", excludes: "O10-O11", note: "Essential hypertension vs hypertension complicating pregnancy" },
+  {
+    code: "I10",
+    excludes: "O10-O11",
+    note: "Essential hypertension vs hypertension complicating pregnancy",
+  },
   { code: "K50", excludes: "K51", note: "Crohn's disease vs ulcerative colitis" },
   { code: "K51", excludes: "K50", note: "Ulcerative colitis vs Crohn's disease" },
 ];
@@ -107,7 +115,12 @@ export function parseTabularExcludes1(xml: string): Excludes1Rule[] {
         inNote = false;
         const owner = ctxCode();
         if (owner) {
-          for (const target of extractCodeTargets(noteBuf)) rules.push({ code: owner, excludes: target, note: noteBuf.replace(/\s+/g, " ").trim().slice(0, 200) });
+          for (const target of extractCodeTargets(noteBuf))
+            rules.push({
+              code: owner,
+              excludes: target,
+              note: noteBuf.replace(/\s+/g, " ").trim().slice(0, 200),
+            });
         }
       }
     }
@@ -140,14 +153,18 @@ function dedupe(rules: Excludes1Rule[]): Excludes1Rule[] {
 }
 
 /** Check every pair of diagnosis codes against the rules (both directions). */
-export function findExcludes1Conflicts(codes: string[], rules: Excludes1Rule[] = BUILTIN_EXCLUDES1): Excludes1Conflict[] {
+export function findExcludes1Conflicts(
+  codes: string[],
+  rules: Excludes1Rule[] = BUILTIN_EXCLUDES1,
+): Excludes1Conflict[] {
   const uniq = [...new Set(codes.map((c) => c.trim().toUpperCase()).filter(Boolean))];
   const found: Excludes1Conflict[] = [];
   const seen = new Set<string>();
   for (let i = 0; i < uniq.length; i++) {
     for (let j = 0; j < uniq.length; j++) {
       if (i === j) continue;
-      const a = uniq[i]!, b = uniq[j]!;
+      const a = uniq[i]!,
+        b = uniq[j]!;
       for (const rule of rules) {
         if (codeMatches(a, rule.code) && codeMatches(b, rule.excludes)) {
           // A parent note never excludes a child of its own category (e.g. E11 note vs E11.65).

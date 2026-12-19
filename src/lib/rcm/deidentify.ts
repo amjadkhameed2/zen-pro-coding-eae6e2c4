@@ -60,8 +60,18 @@ const ci = (w: string) =>
 const alt = (words: string[]) => words.map(ci).join("|");
 
 const MONTHS = [
-  "january", "february", "march", "april", "may", "june", "july",
-  "august", "september", "october", "november", "december",
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
+  "december",
 ];
 const monthIndex = (s: string): number => {
   const k = s.toLowerCase().slice(0, 3);
@@ -76,17 +86,98 @@ const LASTFIRST = `${NAME_PART},[ \\t]*${NAME_PART}(?:[ \\t]+[A-Z]\\b\\.?)?`;
 
 const NAME_STOP = new Set(
   [
-    "male", "female", "unknown", "none", "n/a", "na", "not", "yes", "no", "the", "and", "with",
-    "presents", "denies", "reports", "states", "complains", "is", "was", "has", "had", "seen",
-    "evaluated", "tolerated", "ambulatory", "history", "visit", "encounter", "information",
-    "name", "date", "number", "type", "status", "signature", "signed", "address", "age",
-    "sex", "gender", "dob", "mrn", "plan", "note", "notes", "report", "chart", "record",
-    "diagnosis", "assessment", "procedure", "medication", "allergies", "vitals", "exam",
-    "left", "right", "bilateral", "normal", "abnormal", "stable", "improved", "worsened",
+    "male",
+    "female",
+    "unknown",
+    "none",
+    "n/a",
+    "na",
+    "not",
+    "yes",
+    "no",
+    "the",
+    "and",
+    "with",
+    "presents",
+    "denies",
+    "reports",
+    "states",
+    "complains",
+    "is",
+    "was",
+    "has",
+    "had",
+    "seen",
+    "evaluated",
+    "tolerated",
+    "ambulatory",
+    "history",
+    "visit",
+    "encounter",
+    "information",
+    "name",
+    "date",
+    "number",
+    "type",
+    "status",
+    "signature",
+    "signed",
+    "address",
+    "age",
+    "sex",
+    "gender",
+    "dob",
+    "mrn",
+    "plan",
+    "note",
+    "notes",
+    "report",
+    "chart",
+    "record",
+    "diagnosis",
+    "assessment",
+    "procedure",
+    "medication",
+    "allergies",
+    "vitals",
+    "exam",
+    "left",
+    "right",
+    "bilateral",
+    "normal",
+    "abnormal",
+    "stable",
+    "improved",
+    "worsened",
   ].map((s) => s.toLowerCase()),
 );
 
-const UPPER_STOP = new Set(["DOB","DOS","MRN","SEX","AGE","DATE","PHONE","ADDRESS","ID","NO","SSN","MALE","FEMALE","NAME","PATIENT","UNKNOWN","N/A","NONE","ACCOUNT","MEMBER","POLICY","GROUP","CPT","ICD"]);
+const UPPER_STOP = new Set([
+  "DOB",
+  "DOS",
+  "MRN",
+  "SEX",
+  "AGE",
+  "DATE",
+  "PHONE",
+  "ADDRESS",
+  "ID",
+  "NO",
+  "SSN",
+  "MALE",
+  "FEMALE",
+  "NAME",
+  "PATIENT",
+  "UNKNOWN",
+  "N/A",
+  "NONE",
+  "ACCOUNT",
+  "MEMBER",
+  "POLICY",
+  "GROUP",
+  "CPT",
+  "ICD",
+]);
 
 const UPPER_WORD = `(?!(?:${[...UPPER_STOP].join("|")})\\b)[A-Z]{2,}`;
 
@@ -128,19 +219,25 @@ export function parseDateString(raw: string): Ymd | null {
   }
   m = s.match(/^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2}|\d{4})$/);
   if (m) {
-    const a = +m[1]!, b = +m[2]!, y = expandYear(+m[3]!);
+    const a = +m[1]!,
+      b = +m[2]!,
+      y = expandYear(+m[3]!);
     // US MM/DD first; fall back to DD/MM only when MM/DD is impossible
     const us = { y, m: a, d: b };
     if (validYmd(us)) return us;
     const eu = { y, m: b, d: a };
     return validYmd(eu) ? eu : null;
   }
-  m = s.match(new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+((?:19|20)\\d{2})$`));
+  m = s.match(
+    new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+((?:19|20)\\d{2})$`),
+  );
   if (m) {
     const v = { y: +m[3]!, m: monthIndex(m[1]!), d: +m[2]! };
     return validYmd(v) ? v : null;
   }
-  m = s.match(new RegExp(`^(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MONTH_RE})\\.?,?\\s+((?:19|20)\\d{2})$`));
+  m = s.match(
+    new RegExp(`^(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MONTH_RE})\\.?,?\\s+((?:19|20)\\d{2})$`),
+  );
   if (m) {
     const v = { y: +m[3]!, m: monthIndex(m[2]!), d: +m[1]! };
     return validYmd(v) ? v : null;
@@ -184,45 +281,179 @@ type Pattern = {
 };
 
 const LABEL_IDS = alt([
-  "MRN", "Medical Record Number", "Medical Record No", "Medical Record #", "Patient ID",
-  "Acct", "Account Number", "Account No", "Account #", "Account",
-  "Member ID", "Member #", "Subscriber ID", "Policy Number", "Policy No", "Policy #", "Policy",
-  "Group Number", "Group No", "Group #", "Health Plan ID", "Beneficiary ID", "MBI",
-  "Claim Number", "Claim No", "Claim #", "License Number", "License No", "License #", "License",
-  "DEA", "NPI", "Certificate Number", "Certificate #", "Serial Number", "Serial No", "Serial #",
-  "Device ID", "UDI", "VIN", "Plate", "Document No", "Document Number", "Document #", "Doc #",
-  "Fin", "Encounter ID", "Visit ID", "Case Number", "Case #", "Chart Number", "Chart #",
+  "MRN",
+  "Medical Record Number",
+  "Medical Record No",
+  "Medical Record #",
+  "Patient ID",
+  "Acct",
+  "Account Number",
+  "Account No",
+  "Account #",
+  "Account",
+  "Member ID",
+  "Member #",
+  "Subscriber ID",
+  "Policy Number",
+  "Policy No",
+  "Policy #",
+  "Policy",
+  "Group Number",
+  "Group No",
+  "Group #",
+  "Health Plan ID",
+  "Beneficiary ID",
+  "MBI",
+  "Claim Number",
+  "Claim No",
+  "Claim #",
+  "License Number",
+  "License No",
+  "License #",
+  "License",
+  "DEA",
+  "NPI",
+  "Certificate Number",
+  "Certificate #",
+  "Serial Number",
+  "Serial No",
+  "Serial #",
+  "Device ID",
+  "UDI",
+  "VIN",
+  "Plate",
+  "Document No",
+  "Document Number",
+  "Document #",
+  "Doc #",
+  "Fin",
+  "Encounter ID",
+  "Visit ID",
+  "Case Number",
+  "Case #",
+  "Chart Number",
+  "Chart #",
 ]);
 
 const ID_VALUE = "[A-Za-z0-9][A-Za-z0-9\\-/]{3,24}";
 const STREET_SUFFIX = alt([
-  "Street", "St", "Avenue", "Ave", "Road", "Rd", "Boulevard", "Blvd", "Drive", "Dr", "Lane", "Ln",
-  "Court", "Ct", "Way", "Place", "Pl", "Terrace", "Highway", "Hwy", "Parkway", "Pkwy", "Circle", "Cir",
+  "Street",
+  "St",
+  "Avenue",
+  "Ave",
+  "Road",
+  "Rd",
+  "Boulevard",
+  "Blvd",
+  "Drive",
+  "Dr",
+  "Lane",
+  "Ln",
+  "Court",
+  "Ct",
+  "Way",
+  "Place",
+  "Pl",
+  "Terrace",
+  "Highway",
+  "Hwy",
+  "Parkway",
+  "Pkwy",
+  "Circle",
+  "Cir",
 ]);
 
 const PROVIDER_TITLE = alt(["Dr", "Prof", "Doctor"]);
 const PERSON_TITLE = alt(["Mr", "Mrs", "Ms", "Miss", "Mx"]);
 const PATIENT_CUE = alt([
-  "Patient Name", "Pt Name", "Patient", "Pt", "Name", "Insured", "Subscriber", "Guarantor",
+  "Patient Name",
+  "Pt Name",
+  "Patient",
+  "Pt",
+  "Name",
+  "Insured",
+  "Subscriber",
+  "Guarantor",
 ]);
 const PROVIDER_CUE = alt([
-  "Provider", "Physician", "Attending", "Surgeon", "Referring Provider", "Referring Physician",
-  "Referred by", "Rendering Provider", "Ordering Provider", "PCP", "Primary Care Provider",
-  "Signed by", "Electronically signed by", "Reviewed by", "Dictated by", "Authored by", "Assistant",
+  "Provider",
+  "Physician",
+  "Attending",
+  "Surgeon",
+  "Referring Provider",
+  "Referring Physician",
+  "Referred by",
+  "Rendering Provider",
+  "Ordering Provider",
+  "PCP",
+  "Primary Care Provider",
+  "Signed by",
+  "Electronically signed by",
+  "Reviewed by",
+  "Dictated by",
+  "Authored by",
+  "Assistant",
 ]);
 const RELATIVE_CUE = alt([
-  "Spouse", "Wife", "Husband", "Mother", "Father", "Sister", "Brother", "Son", "Daughter",
-  "Emergency Contact", "Next of Kin", "Guardian",
+  "Spouse",
+  "Wife",
+  "Husband",
+  "Mother",
+  "Father",
+  "Sister",
+  "Brother",
+  "Son",
+  "Daughter",
+  "Emergency Contact",
+  "Next of Kin",
+  "Guardian",
 ]);
 const ORG_SUFFIX = alt([
-  "Hospital", "Clinic", "Medical Center", "Medical Group", "Health Center", "Healthcare",
-  "Health System", "Surgery Center", "Urgent Care", "Laboratory", "Laboratories", "Imaging Center",
-  "Pharmacy", "Institute", "Associates", "Physicians", "Mills", "University", "College", "School",
-  "Church", "Industries", "Corporation", "Corp", "Inc", "LLC", "Ltd", "Factory", "Restaurant", "Bank",
+  "Hospital",
+  "Clinic",
+  "Medical Center",
+  "Medical Group",
+  "Health Center",
+  "Healthcare",
+  "Health System",
+  "Surgery Center",
+  "Urgent Care",
+  "Laboratory",
+  "Laboratories",
+  "Imaging Center",
+  "Pharmacy",
+  "Institute",
+  "Associates",
+  "Physicians",
+  "Mills",
+  "University",
+  "College",
+  "School",
+  "Church",
+  "Industries",
+  "Corporation",
+  "Corp",
+  "Inc",
+  "LLC",
+  "Ltd",
+  "Factory",
+  "Restaurant",
+  "Bank",
 ]);
 const PLACE_SUFFIX = alt([
-  "Town", "City", "Colony", "Village", "Heights", "Park", "Hills", "County", "District",
-  "Tehsil", "Province", "Valley", "Township",
+  "Town",
+  "City",
+  "Colony",
+  "Village",
+  "Heights",
+  "Park",
+  "Hills",
+  "County",
+  "District",
+  "Tehsil",
+  "Province",
+  "Valley",
+  "Township",
 ]);
 
 const PATTERNS: Pattern[] = [
@@ -233,7 +464,14 @@ const PATTERNS: Pattern[] = [
     re: /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g,
   },
   { type: "SSN", re: /\b\d{3}-\d{2}-\d{4}\b/g },
-  { type: "SSN", re: new RegExp(`\\b(?:${ci("SSN")}|${ci("Social Security(?: Number| No\\.?| #)?")})\\s*[:#]?\\s*(\\d{9})\\b`, "g"), group: 1 },
+  {
+    type: "SSN",
+    re: new RegExp(
+      `\\b(?:${ci("SSN")}|${ci("Social Security(?: Number| No\\.?| #)?")})\\s*[:#]?\\s*(\\d{9})\\b`,
+      "g",
+    ),
+    group: 1,
+  },
   {
     // Medicare Beneficiary Identifier
     type: "HEALTHPLAN",
@@ -248,7 +486,8 @@ const PATTERNS: Pattern[] = [
       const l = (m[1] ?? "").toLowerCase();
       if (/mrn|medical record|patient id|chart|fin\b|encounter|visit|case/.test(l)) return "MRN";
       if (/acct|account/.test(l)) return "ACCOUNT";
-      if (/member|subscriber|policy|group|health plan|beneficiary|mbi|claim/.test(l)) return "HEALTHPLAN";
+      if (/member|subscriber|policy|group|health plan|beneficiary|mbi|claim/.test(l))
+        return "HEALTHPLAN";
       if (/license|dea|npi|certificate/.test(l)) return "LICENSE";
       if (/serial|device|udi/.test(l)) return "DEVICE";
       if (/vin|plate/.test(l)) return "VEHICLE";
@@ -292,7 +531,14 @@ const PATTERNS: Pattern[] = [
   },
   { type: "ADDRESS", re: /\bP\.?\s?O\.?\s+Box\s+\d+\b/gi },
   { type: "ZIP", re: /\b[A-Z]{2}\s+(\d{5}(?:-\d{4})?)\b/g, group: 1 },
-  { type: "ZIP", re: new RegExp(`\\b(?:${ci("ZIP")}(?: ${ci("code")})?)\\s*[:#]?\\s*(\\d{5}(?:-\\d{4})?)\\b`, "g"), group: 1 },
+  {
+    type: "ZIP",
+    re: new RegExp(
+      `\\b(?:${ci("ZIP")}(?: ${ci("code")})?)\\s*[:#]?\\s*(\\d{5}(?:-\\d{4})?)\\b`,
+      "g",
+    ),
+    group: 1,
+  },
   // ---- person names ----
   {
     type: "PROVIDER",
@@ -314,14 +560,20 @@ const PATTERNS: Pattern[] = [
   },
   {
     type: "PATIENT",
-    re: new RegExp(`\\b${ci("patient")}\\s+(${NAME_PART}[ \\t]+${NAME_PART})[ \\t]+(?:is|was|presents|has|had|reports|denies|states|returns|comes)\\b`, "g"),
+    re: new RegExp(
+      `\\b${ci("patient")}\\s+(${NAME_PART}[ \\t]+${NAME_PART})[ \\t]+(?:is|was|presents|has|had|reports|denies|states|returns|comes)\\b`,
+      "g",
+    ),
     group: 1,
     validate: (m) => !isStopName(m[1] ?? ""),
   },
   {
     // ALL-CAPS form fields: "PATIENT NAME: JOHN DOE"
     type: "PATIENT",
-    re: new RegExp(`\\b(?:PATIENT NAME|PT NAME|NAME|PATIENT|INSURED|SUBSCRIBER|GUARANTOR)\\b[ \\t]*[:\\-][ \\t]*(${UPPER_WORD}(?:,?[ \\t]+${UPPER_WORD}){1,2})`, "g"),
+    re: new RegExp(
+      `\\b(?:PATIENT NAME|PT NAME|NAME|PATIENT|INSURED|SUBSCRIBER|GUARANTOR)\\b[ \\t]*[:\\-][ \\t]*(${UPPER_WORD}(?:,?[ \\t]+${UPPER_WORD}){1,2})`,
+      "g",
+    ),
     group: 1,
   },
   {
@@ -332,9 +584,14 @@ const PATTERNS: Pattern[] = [
   },
   {
     type: "RELATIVE",
-    re: new RegExp(`\\b(?:${RELATIVE_CUE})\\b[ \\t]*[:\\-,]?[ \\t]*(?:is|named|name)?[ \\t]*(${NAME})`, "g"),
+    re: new RegExp(
+      `\\b(?:${RELATIVE_CUE})\\b[ \\t]*[:\\-,]?[ \\t]*(?:is|named|name)?[ \\t]*(${NAME})`,
+      "g",
+    ),
     group: 1,
-    validate: (m) => !isStopName(m[1] ?? "") && /[:\-,]|named|name|is/i.test(m[0].slice(0, m[0].length - (m[1] ?? "").length)),
+    validate: (m) =>
+      !isStopName(m[1] ?? "") &&
+      /[:\-,]|named|name|is/i.test(m[0].slice(0, m[0].length - (m[1] ?? "").length)),
   },
   // ---- indirect narrative identifiers ----
   {
@@ -350,7 +607,9 @@ const PATTERNS: Pattern[] = [
     type: "FACILITY",
     re: new RegExp(`\\b((?:[A-Z][A-Za-z&'’\\-]+[ \\t]+){1,5}(?:${ORG_SUFFIX}))\\b`, "g"),
     group: 1,
-    validate: (m) => !/^(?:The|This|That|Our|Local|Urgent|Medical|Surgery|Health|Imaging)\s/.test(m[1] ?? "") || /\s[A-Z][a-z]+\s/.test(m[1] ?? ""),
+    validate: (m) =>
+      !/^(?:The|This|That|Our|Local|Urgent|Medical|Surgery|Health|Imaging)\s/.test(m[1] ?? "") ||
+      /\s[A-Z][a-z]+\s/.test(m[1] ?? ""),
   },
   {
     type: "LOCATION",
@@ -371,24 +630,51 @@ const PATTERNS: Pattern[] = [
     re: /\b(9\d|1[01]\d)(?=\s*(?:-?\s*(?:years?|yrs?|y)\.?[\s-]*old|y\/?o\b|yo\b))/gi,
     group: 1,
   },
-  { type: "AGE90", re: /\b[Aa]ge[d]?\s*[:\-]?\s*(9\d|1[01]\d)\b/g, group: 1 },
+  { type: "AGE90", re: /\b[Aa]ge[d]?\s*[:-]?\s*(9\d|1[01]\d)\b/g, group: 1 },
 ];
 
 const TOKEN_PREFIX: Record<string, string> = {
-  PATIENT: "PATIENT", PROVIDER: "PROVIDER", RELATIVE: "RELATIVE", FACILITY: "FACILITY",
-  EMPLOYER: "EMPLOYER", LOCATION: "LOCATION", ADDRESS: "ADDRESS", ZIP: "ZIP",
-  PHONE: "PHONE", FAX: "FAX", EMAIL: "EMAIL", URL: "URL", IP: "IP", SSN: "SSN",
-  MRN: "MRN_TOKEN", ACCOUNT: "ACCOUNT", HEALTHPLAN: "HEALTHPLAN_ID", LICENSE: "LICENSE",
-  DEVICE: "DEVICE", VEHICLE: "VEHICLE", ID: "ID", DATE: "DATE", PERSON: "PERSON",
-  DATE_DOB: "DOB", DATE_DOS: "DOS", DATE_ADMIT: "ADMIT_DATE", DATE_DISCHARGE: "DISCHARGE_DATE",
-  DATE_DEATH: "DEATH_DATE", DATE_DATE: "DATE",
+  PATIENT: "PATIENT",
+  PROVIDER: "PROVIDER",
+  RELATIVE: "RELATIVE",
+  FACILITY: "FACILITY",
+  EMPLOYER: "EMPLOYER",
+  LOCATION: "LOCATION",
+  ADDRESS: "ADDRESS",
+  ZIP: "ZIP",
+  PHONE: "PHONE",
+  FAX: "FAX",
+  EMAIL: "EMAIL",
+  URL: "URL",
+  IP: "IP",
+  SSN: "SSN",
+  MRN: "MRN_TOKEN",
+  ACCOUNT: "ACCOUNT",
+  HEALTHPLAN: "HEALTHPLAN_ID",
+  LICENSE: "LICENSE",
+  DEVICE: "DEVICE",
+  VEHICLE: "VEHICLE",
+  ID: "ID",
+  DATE: "DATE",
+  PERSON: "PERSON",
+  DATE_DOB: "DOB",
+  DATE_DOS: "DOS",
+  DATE_ADMIT: "ADMIT_DATE",
+  DATE_DISCHARGE: "DISCHARGE_DATE",
+  DATE_DEATH: "DEATH_DATE",
+  DATE_DATE: "DATE",
 };
 
 const BIOMETRIC_WARN =
   /\b(fingerprints?|voiceprints?|retinal scan|iris scan|full[- ]face (?:photo|image)|facial recognition|photograph(?:ic)? of (?:the )?face)\b/i;
 
 function dateLabelKind(text: string, index: number): string {
-  const before = (text.slice(Math.max(0, index - 28), index).toLowerCase().split(/[,;\n]/).pop() ?? "");
+  const before =
+    text
+      .slice(Math.max(0, index - 28), index)
+      .toLowerCase()
+      .split(/[,;\n]/)
+      .pop() ?? "";
   if (/dob|birth|born/.test(before)) return "DOB";
   if (/admi/.test(before)) return "ADMIT";
   if (/discharg/.test(before)) return "DISCHARGE";
@@ -397,7 +683,12 @@ function dateLabelKind(text: string, index: number): string {
   return "DATE";
 }
 
-const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").replace(/[.,;:]+$/, "").trim();
+const norm = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/[.,;:]+$/, "")
+    .trim();
 
 // ------------------------------------------------------------ main entry
 export function deidentify(input: string, options: DeidOptions = {}): DeidResult {
@@ -446,7 +737,12 @@ export function deidentify(input: string, options: DeidOptions = {}): DeidResult
     try {
       for (const r of fn(text)) {
         if (r.end > r.start && free(r.start, r.end))
-          claim({ start: r.start, end: r.end, type: r.type || "PERSON", value: text.slice(r.start, r.end) });
+          claim({
+            start: r.start,
+            end: r.end,
+            type: r.type || "PERSON",
+            value: text.slice(r.start, r.end),
+          });
       }
     } catch {
       warnings.push("An extra scrubber failed and was skipped.");
@@ -469,14 +765,19 @@ export function deidentify(input: string, options: DeidOptions = {}): DeidResult
   for (const v of options.existingVault ?? []) {
     if (!personTypes.has(v.type)) continue;
     for (const w of v.original.replace(",", " ").split(/\s+/)) {
-      if (w.replace(/\./g, "").length >= 3 && !NAME_STOP.has(w.toLowerCase())) nameVariants.set(norm(w), v.type);
+      if (w.replace(/\./g, "").length >= 3 && !NAME_STOP.has(w.toLowerCase()))
+        nameVariants.set(norm(w), v.type);
     }
   }
   for (const [variant, type] of nameVariants) {
-    const re = new RegExp(`\\b${variant.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")}\\b`, "gi");
+    const re = new RegExp(
+      `\\b${variant.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")}\\b`,
+      "gi",
+    );
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
-      const s = m.index, e = s + m[0].length;
+      const s = m.index,
+        e = s + m[0].length;
       if (free(s, e)) claim({ start: s, end: e, type, value: m[0] });
     }
   }
@@ -484,17 +785,24 @@ export function deidentify(input: string, options: DeidOptions = {}): DeidResult
   // Known vault values from earlier documents of the same patient.
   const existing = options.existingVault ?? [];
   for (const v of existing) {
-    if (!v.original || v.original.length < 3 || v.type === "DATE" || v.type.startsWith("DATE_")) continue;
-    const re = new RegExp(`(?<![A-Za-z0-9])${v.original.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")}(?![A-Za-z0-9])`, "gi");
+    if (!v.original || v.original.length < 3 || v.type === "DATE" || v.type.startsWith("DATE_"))
+      continue;
+    const re = new RegExp(
+      `(?<![A-Za-z0-9])${v.original.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")}(?![A-Za-z0-9])`,
+      "gi",
+    );
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
-      const s = m.index, e = s + m[0].length;
+      const s = m.index,
+        e = s + m[0].length;
       if (free(s, e)) claim({ start: s, end: e, type: v.type, value: m[0] });
     }
   }
 
   if (BIOMETRIC_WARN.test(text))
-    warnings.push("Text mentions biometric identifiers / face photographs - remove the source image before sharing.");
+    warnings.push(
+      "Text mentions biometric identifiers / face photographs - remove the source image before sharing.",
+    );
 
   // ---- assign tokens in order of appearance ----
   selected.sort((a, b) => a.start - b.start);
@@ -511,7 +819,12 @@ export function deidentify(input: string, options: DeidOptions = {}): DeidResult
   const stats: Record<string, number> = {};
   const bump = (t: string) => (stats[t] = (stats[t] ?? 0) + 1);
 
-  const tokenFor = (type: string, original: string, shifted?: string, originalIso?: string): VaultEntry => {
+  const tokenFor = (
+    type: string,
+    original: string,
+    shifted?: string,
+    originalIso?: string,
+  ): VaultEntry => {
     const key = `${type}|${norm(original)}`;
     const hit = byKey.get(key);
     if (hit) return hit;
@@ -543,7 +856,12 @@ export function deidentify(input: string, options: DeidOptions = {}): DeidResult
   const resolvePerson = (type: string, value: string): VaultEntry => {
     const w = norm(value);
     const cands = vault.filter(
-      (v) => isPerson(v.type) && v.original.toLowerCase().split(/[\s,]+/).includes(w),
+      (v) =>
+        isPerson(v.type) &&
+        v.original
+          .toLowerCase()
+          .split(/[\s,]+/)
+          .includes(w),
     );
     cands.sort((a, b) => PRIORITY.indexOf(a.type) - PRIORITY.indexOf(b.type));
     return cands[0] ?? tokenFor(type, value);
@@ -598,7 +916,11 @@ export function deidentify(input: string, options: DeidOptions = {}): DeidResult
 
 // -------------------------------------------------------------- reverse
 /** Replace tokens (and shifted ISO dates) in `text` with the original values. */
-export function reidentify(text: string, vault: VaultEntry[], dateStyle: "original" | "iso" = "original"): string {
+export function reidentify(
+  text: string,
+  vault: VaultEntry[],
+  dateStyle: "original" | "iso" = "original",
+): string {
   let out = text;
   const tokens = vault
     .filter((v) => v.token && v.type !== "DATE" && !v.type.startsWith("DATE_"))
@@ -623,22 +945,32 @@ export function reidentifyDeep<T>(value: T, vault: VaultEntry[]): T {
   if (Array.isArray(value)) return value.map((v) => reidentifyDeep(v, vault)) as unknown as T;
   if (value && typeof value === "object") {
     return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, reidentifyDeep(v, vault)]),
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [
+        k,
+        reidentifyDeep(v, vault),
+      ]),
     ) as unknown as T;
   }
   return value;
 }
 
 /** True date of service from a shifted ISO date (server-side rule engine only). */
-export function unshiftIsoDate(shiftedIso: string | null | undefined, offsetDays: number): string | null {
+export function unshiftIsoDate(
+  shiftedIso: string | null | undefined,
+  offsetDays: number,
+): string | null {
   if (!shiftedIso || !/^\d{4}-\d{2}-\d{2}$/.test(shiftedIso)) return null;
   return shiftIsoDate(shiftedIso, -offsetDays);
 }
 
-const PLACEHOLDER = /^(none|unknown|unk|pending|n\/a|na|nil|null|not|declined|refused|self|blank|medicare|medicaid|commercial|private|cash|uninsured|on|available|provided|given|required|verified|active|inactive|redacted)$/i;
+const PLACEHOLDER =
+  /^(none|unknown|unk|pending|n\/a|na|nil|null|not|declined|refused|self|blank|medicare|medicaid|commercial|private|cash|uninsured|on|available|provided|given|required|verified|active|inactive|redacted)$/i;
 /** A labelled ID is a leak only if its value is neither one of our own tokens (HEALTHPLAN_ID_01) nor a placeholder word. */
 function hasLabelledIdLeak(text: string): boolean {
-  const re = new RegExp(`\\b(?:${alt(["MRN", "SSN", "Member ID", "Subscriber ID", "Policy Number"])})\\b\\s*[:#]\\s*([A-Za-z0-9_-]{4,})`, "g");
+  const re = new RegExp(
+    `\\b(?:${alt(["MRN", "SSN", "Member ID", "Subscriber ID", "Policy Number"])})\\b\\s*[:#]\\s*([A-Za-z0-9_-]{4,})`,
+    "g",
+  );
   for (const m of text.matchAll(re)) {
     const v = m[1] ?? "";
     if (/^[A-Z][A-Z_]*_(?:TOKEN_)?\d{1,3}$/.test(v)) continue; // our own replacement token
@@ -657,7 +989,10 @@ export function findResidualIdentifiers(text: string): string[] {
     ["URL", /\b(?:https?:\/\/|www\.)[^\s]+/i],
     ["IP", /\b(?:\d{1,3}\.){3}\d{1,3}\b/],
     ["US_DATE", /(?<![\d/.-])\d{1,2}\/\d{1,2}\/(?:\d{4}|\d{2})(?![\d/])/],
-    ["TEXT_DATE", new RegExp(`\\b${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+(?:19|20)\\d{2}\\b`)],
+    [
+      "TEXT_DATE",
+      new RegExp(`\\b${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+(?:19|20)\\d{2}\\b`),
+    ],
   ];
   const leaks = probes.filter(([, re]) => re.test(text)).map(([n]) => n);
   if (hasLabelledIdLeak(text)) leaks.push("LABELLED_ID");

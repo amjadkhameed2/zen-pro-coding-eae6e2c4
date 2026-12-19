@@ -1,6 +1,7 @@
 // src/lib/rcm/guards/lcd-ncd-coverage.guard.ts
 
-const ANY_EM_CODE_RE = /^99(2(0[2-5]|1[1-5]|2[1-3]|3[1-3]|4[2-5]|5[2-5]|8[1-5])|3(0[4-9]|10)|4\d{2})$/;
+const ANY_EM_CODE_RE =
+  /^99(2(0[2-5]|1[1-5]|2[1-3]|3[1-3]|4[2-5]|5[2-5]|8[1-5])|3(0[4-9]|10)|4\d{2})$/;
 
 function normalizeIsoDate(raw: string): string {
   const s = raw.trim();
@@ -39,11 +40,7 @@ export async function verifyLcdNcdMedicalNecessity(
   payer?: string | null,
   dosIso?: string | null,
 ) {
-  const resolvedPayer =
-    payer ??
-    report?.insurance?.payer ??
-    report?.rcm_summary?.payer ??
-    "";
+  const resolvedPayer = payer ?? report?.insurance?.payer ?? report?.rcm_summary?.payer ?? "";
 
   // Apply Medicare LCD/NCD & CMS coverage articles ONLY when payer is Medicare
   if (!/medicare/i.test(String(resolvedPayer))) {
@@ -76,12 +73,16 @@ export async function verifyLcdNcdMedicalNecessity(
   const lcdFlags: string[] = [];
 
   for (const proc of procedures) {
-    const code = String(proc.cpt || proc.hcpcs || "").trim().toUpperCase();
+    const code = String(proc.cpt || proc.hcpcs || "")
+      .trim()
+      .toUpperCase();
     // Skip E/M visits as LCD articles govern diagnostic/therapeutic procedures, labs, imaging & drugs
     if (!code || ANY_EM_CODE_RE.test(code)) continue;
 
     // 1. Find all active CMS Articles governing this CPT/HCPCS on DOS (filtered by State/MAC if available)
-    const cleanState = String(stateAbbrev || "").trim().toUpperCase();
+    const cleanState = String(stateAbbrev || "")
+      .trim()
+      .toUpperCase();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let articles: any[] = [];
 
@@ -144,7 +145,11 @@ export async function verifyLcdNcdMedicalNecessity(
     checkedLines++;
 
     const pointedIcds: string[] = (proc.dx_pointers || [])
-      .map((ptr: number) => String(diagnoses[ptr - 1]?.icd10_cm || "").trim().toUpperCase())
+      .map((ptr: number) =>
+        String(diagnoses[ptr - 1]?.icd10_cm || "")
+          .trim()
+          .toUpperCase(),
+      )
       .filter(Boolean);
 
     if (pointedIcds.length === 0) continue;

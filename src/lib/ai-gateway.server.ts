@@ -95,7 +95,9 @@ function requestMessages(opts: CallOptions): ChatMessage[] {
 }
 
 // K-EXAONE is text-only; flatten any multimodal array content to plain text so full context is preserved
-function normalizeExaoneMessages(messages: ChatMessage[]): Array<{ role: string; content: string }> {
+function normalizeExaoneMessages(
+  messages: ChatMessage[],
+): Array<{ role: string; content: string }> {
   return messages.map((m) => ({
     role: m.role,
     content:

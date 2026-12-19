@@ -55,10 +55,17 @@ function normalizeIsoDate(raw: string): string {
 }
 
 /** Extracts and sums all wound lengths (in cm) on matching anatomical lines per AMA CPT Integumentary summation rules. */
-function extractSummedWoundCm(sourceNote: string, siteWords: string[], fallbackText = ""): number | null {
+function extractSummedWoundCm(
+  sourceNote: string,
+  siteWords: string[],
+  fallbackText = "",
+): number | null {
   const matchingLines = sourceNote
     .split(/\r?\n/)
-    .filter((l) => siteWords.some((w) => l.toLowerCase().includes(w)) && /(\d+(?:\.\d+)?)\s*cm\b/i.test(l));
+    .filter(
+      (l) =>
+        siteWords.some((w) => l.toLowerCase().includes(w)) && /(\d+(?:\.\d+)?)\s*cm\b/i.test(l),
+    );
 
   if (matchingLines.length > 0) {
     let total = 0;
@@ -100,7 +107,9 @@ export async function applyUniversalCmsRules(
   const seenSingleCodes = new Set<string>();
   for (let idx = procedures.length - 1; idx >= 0; idx--) {
     const p = procedures[idx];
-    const c = String(p?.cpt || p?.hcpcs || "").trim().toUpperCase();
+    const c = String(p?.cpt || p?.hcpcs || "")
+      .trim()
+      .toUpperCase();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const mods = (Array.isArray(p?.modifiers) ? p.modifiers : []).map((m: any) =>
       String(m?.code || m).toUpperCase(),
@@ -180,7 +189,11 @@ export async function applyUniversalCmsRules(
       if (VACCINE_ADMIN_RE.test(code)) {
         proc.cpt = code;
         proc.hcpcs = null;
-        if (!Array.isArray(proc.dx_pointers) || proc.dx_pointers.length === 0 || !proc.dx_pointers.includes(z23Ptr)) {
+        if (
+          !Array.isArray(proc.dx_pointers) ||
+          proc.dx_pointers.length === 0 ||
+          !proc.dx_pointers.includes(z23Ptr)
+        ) {
           proc.dx_pointers = [z23Ptr];
         }
       }
@@ -205,14 +218,22 @@ export async function applyUniversalCmsRules(
     }
   } else if (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    diagnoses.some((d: any) => String(d.icd10_cm || "").toUpperCase().startsWith("Z23")) &&
+    diagnoses.some((d: any) =>
+      String(d.icd10_cm || "")
+        .toUpperCase()
+        .startsWith("Z23"),
+    ) &&
     /\b(administered|given|injected)\b/.test(normSource) &&
     /\b(tdap|vaccine|vaccination|immuni[sz]|flu|pneumococcal|prevnar|pneumovax|shingrix|zoster|hepatitis|mmr)\b/.test(
       normSource,
     )
   ) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const z23Idx = diagnoses.findIndex((d: any) => String(d.icd10_cm || "").toUpperCase().startsWith("Z23"));
+    const z23Idx = diagnoses.findIndex((d: any) =>
+      String(d.icd10_cm || "")
+        .toUpperCase()
+        .startsWith("Z23"),
+    );
     const z23Ptr = z23Idx + 1;
     const vacLine = sourceNote
       .split(/\r?\n/)
@@ -250,7 +271,11 @@ export async function applyUniversalCmsRules(
       procedures.push({
         cpt: vacCpt.hcpcs,
         hcpcs: null,
-        units: { value: 1, source: "Immunization Plan", rationale: "Single vaccine dose administered" },
+        units: {
+          value: 1,
+          source: "Immunization Plan",
+          rationale: "Single vaccine dose administered",
+        },
         modifiers: [],
         reasoning: "Vaccine product administered per clinical plan.",
         confidence: "High",
@@ -279,7 +304,11 @@ export async function applyUniversalCmsRules(
       procedures.push({
         cpt: adminCpt.hcpcs,
         hcpcs: null,
-        units: { value: 1, source: "Immunization Plan", rationale: "Single vaccine administration" },
+        units: {
+          value: 1,
+          source: "Immunization Plan",
+          rationale: "Single vaccine administration",
+        },
         modifiers: [],
         reasoning: "Vaccine administration code required alongside vaccine product.",
         confidence: "High",
@@ -329,7 +358,19 @@ export async function applyUniversalCmsRules(
       const isFace = FACE_ANATOMY_RE.test(`${dxDesc} ${dxQuote}`);
       const siteWords = isFace
         ? ["forehead", "face", "eyebrow", "eyelid", "cheek", "chin", "nose", "lip", "ear"]
-        : ["forearm", "arm", "hand", "finger", "leg", "thigh", "foot", "toe", "scalp", "neck", "trunk"];
+        : [
+            "forearm",
+            "arm",
+            "hand",
+            "finger",
+            "leg",
+            "thigh",
+            "foot",
+            "toe",
+            "scalp",
+            "neck",
+            "trunk",
+          ];
       const matchingNoteLine =
         sourceNote
           .split(/\r?\n/)
@@ -341,7 +382,11 @@ export async function applyUniversalCmsRules(
           ) ??
         sourceNote
           .split(/\r?\n/)
-          .find((l) => siteWords.some((w) => l.toLowerCase().includes(w)) && /(\d+(?:\.\d+)?)\s*cm\b/i.test(l));
+          .find(
+            (l) =>
+              siteWords.some((w) => l.toLowerCase().includes(w)) &&
+              /(\d+(?:\.\d+)?)\s*cm\b/i.test(l),
+          );
 
       const sizeCm = extractSummedWoundCm(sourceNote, siteWords, matchingNoteLine ?? dxQuote);
       const isSimple =
@@ -389,7 +434,9 @@ export async function applyUniversalCmsRules(
   }
 
   for (const proc of procedures) {
-    const code = String(proc.cpt || proc.hcpcs || "").trim().toUpperCase();
+    const code = String(proc.cpt || proc.hcpcs || "")
+      .trim()
+      .toUpperCase();
     if (!code) continue;
     const units = Number(proc.units?.value ?? 1);
 
@@ -406,7 +453,9 @@ export async function applyUniversalCmsRules(
           const row = hRes.rows[0];
           const termDate = normalizeIsoDate(String(row.termination_date || ""));
           const effDate = normalizeIsoDate(String(row.effective_date || ""));
-          const covCode = String(row.coverage_code || "").trim().toUpperCase();
+          const covCode = String(row.coverage_code || "")
+            .trim()
+            .toUpperCase();
 
           if (effDate && dosNormalized && effDate > dosNormalized) {
             blockingIssues.push(
@@ -474,7 +523,9 @@ export async function applyUniversalCmsRules(
           const multProc = String(cRow.mult_proc || "").trim();
 
           if (status === "D" || status === "I") {
-            blockingIssues.push(`CPT ${proc.cpt} has CMS status '${status}' (Deleted/Invalid for Medicare).`);
+            blockingIssues.push(
+              `CPT ${proc.cpt} has CMS status '${status}' (Deleted/Invalid for Medicare).`,
+            );
           }
 
           if (multProc === "0" && Array.isArray(proc.modifiers)) {
@@ -503,11 +554,25 @@ export async function applyUniversalCmsRules(
             const isSimpleDoc =
               /\bsimple\b/.test(quoteLower) ||
               (/\bsimple\s+repair\b/.test(normSource) &&
-                !/\b(deep\s+layer|fascia|muscle\s+closure|subcutaneous\s+sutures)\b/.test(normSource));
+                !/\b(deep\s+layer|fascia|muscle\s+closure|subcutaneous\s+sutures)\b/.test(
+                  normSource,
+                ));
             const isFaceSite = FACE_ANATOMY_RE.test(quoteLower);
             const siteWords = isFaceSite
               ? ["forehead", "face", "eyebrow", "eyelid", "cheek", "chin", "nose", "lip", "ear"]
-              : ["forearm", "arm", "hand", "finger", "leg", "thigh", "foot", "toe", "scalp", "neck", "trunk"];
+              : [
+                  "forearm",
+                  "arm",
+                  "hand",
+                  "finger",
+                  "leg",
+                  "thigh",
+                  "foot",
+                  "toe",
+                  "scalp",
+                  "neck",
+                  "trunk",
+                ];
             const sizeCm = extractSummedWoundCm(sourceNote, siteWords, quoteLower);
 
             const complexityKw = isSimpleDoc
@@ -580,15 +645,22 @@ export async function applyUniversalCmsRules(
             if (endMins > startMins) documentedMins = endMins - startMins;
           }
 
-          const isPushCode = officialDesc.includes("iv push") || officialDesc.includes("intravenous push");
+          const isPushCode =
+            officialDesc.includes("iv push") || officialDesc.includes("intravenous push");
           if (isPushCode && (documentedMins > 15 || quoteLower.includes("infused intravenously"))) {
             const claimAlreadyHasInitialInfusion = procedures.some(
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
               (other: any) =>
                 other !== proc &&
-                String(other.description || "").toLowerCase().includes("infusion") &&
-                String(other.description || "").toLowerCase().includes("initial") &&
-                !String(other.description || "").toLowerCase().includes("hydration"),
+                String(other.description || "")
+                  .toLowerCase()
+                  .includes("infusion") &&
+                String(other.description || "")
+                  .toLowerCase()
+                  .includes("initial") &&
+                !String(other.description || "")
+                  .toLowerCase()
+                  .includes("hydration"),
             );
 
             const isSequential =
@@ -600,7 +672,9 @@ export async function applyUniversalCmsRules(
             const chemoFilter = isChemo
               ? "AND LOWER(description) LIKE '%chemo%'"
               : "AND LOWER(description) NOT LIKE '%chemo%'";
-            const targetPattern = isSequential ? "%iv infusion%sequential%" : "%iv infusion%initial%";
+            const targetPattern = isSequential
+              ? "%iv infusion%sequential%"
+              : "%iv infusion%initial%";
             const altPattern = isSequential
               ? "%intravenous infusion%sequential%"
               : "%intravenous infusion%initial%";

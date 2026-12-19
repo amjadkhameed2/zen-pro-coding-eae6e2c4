@@ -16,7 +16,11 @@ const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.i
 const s = (v: unknown) => (v == null ? "" : String(v).trim());
 
 function normalize(str: string): string {
-  return str.toLowerCase().replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  return str
+    .toLowerCase()
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function logCorrection(
@@ -45,7 +49,8 @@ const JOINT_RULES: Array<{
   label: string;
 }> = [
   {
-    pattern: /\b(great toe|hallux|first\s+mtp|1st\s+mtp|mtp\s+joint|finger|toe|interphalangeal|pip|dip|mcp)\b/i,
+    pattern:
+      /\b(great toe|hallux|first\s+mtp|1st\s+mtp|mtp\s+joint|finger|toe|interphalangeal|pip|dip|mcp)\b/i,
     noUs: "20600",
     withUs: "20604",
     label: "small joint/bursa (toe/finger/MTP)",
@@ -65,7 +70,19 @@ const JOINT_RULES: Array<{
 ];
 
 const ARTHROCENTESIS_CODES = new Set(["20600", "20604", "20605", "20606", "20610", "20611"]);
-const US_GUIDANCE_RE = /\b(ultrasound[- ]guid\w*|us[- ]guid\w*|sonographic\s+guid\w*|under\s+ultrasound)\b/i;
+const US_GUIDANCE_RE =
+  /\b(ultrasound[- ]guid\w*|us[- ]guid\w*|sonographic\s+guid\w*|under\s+ultrasound)\b/gi;
+const US_NEGATION_RE =
+  /\b(without|w\/o|no|not|non|absent|absence\s+of|wasn'?t|was\s+not|were\s+not|declined|unable\s+to\s+use)\b[^.;:]{0,30}$/i;
+
+/** True only when ultrasound guidance is documented as USED (a negated mention such as "without ultrasound guidance" does not count). */
+export function hasUltrasoundGuidance(normalizedNote: string): boolean {
+  for (const m of normalizedNote.matchAll(US_GUIDANCE_RE)) {
+    const before = normalizedNote.slice(Math.max(0, (m.index ?? 0) - 45), m.index ?? 0);
+    if (!US_NEGATION_RE.test(before)) return true;
+  }
+  return false;
+}
 
 export function enforceJointSizeRules(
   sourceNote: string,
@@ -73,7 +90,7 @@ export function enforceJointSizeRules(
   corrections: CorrectionEntry[],
 ) {
   const norm = normalize(sourceNote);
-  const hasUs = US_GUIDANCE_RE.test(norm);
+  const hasUs = hasUltrasoundGuidance(norm);
 
   for (const proc of procedures) {
     const code = s(proc["cpt"]).toUpperCase();
@@ -229,7 +246,9 @@ export function enforceLacerationRepairRules(
   const norm = normalize(sourceNote);
   const isSimpleNote =
     /\b(simple\s+repair|simple\s+closure|superficial\s+laceration)\b/i.test(norm) &&
-    !/\b(deep\s+layer|fascia|muscle\s+closure|subcutaneous\s+sutures|vicryl|monocryl)\b/i.test(norm);
+    !/\b(deep\s+layer|fascia|muscle\s+closure|subcutaneous\s+sutures|vicryl|monocryl)\b/i.test(
+      norm,
+    );
 
   for (const proc of procedures) {
     const code = s(proc["cpt"]).toUpperCase();
@@ -243,10 +262,25 @@ export function enforceLacerationRepairRules(
     if (!sizeMatch) {
       const siteWords = isFace
         ? ["forehead", "face", "eyebrow", "eyelid", "cheek", "chin", "nose", "lip", "ear"]
-        : ["forearm", "arm", "hand", "finger", "leg", "thigh", "foot", "toe", "scalp", "neck", "trunk"];
+        : [
+            "forearm",
+            "arm",
+            "hand",
+            "finger",
+            "leg",
+            "thigh",
+            "foot",
+            "toe",
+            "scalp",
+            "neck",
+            "trunk",
+          ];
       const noteLine = sourceNote
         .split(/\r?\n/)
-        .find((l) => siteWords.some((w) => l.toLowerCase().includes(w)) && /\d+(?:\.\d+)?\s*cm\b/i.test(l));
+        .find(
+          (l) =>
+            siteWords.some((w) => l.toLowerCase().includes(w)) && /\d+(?:\.\d+)?\s*cm\b/i.test(l),
+        );
       if (noteLine) sizeMatch = /(\d+(?:\.\d+)?)\s*cm\b/i.exec(noteLine);
     }
 
@@ -282,7 +316,10 @@ const ANY_EM_RE = /^99(2\d\d|[34]\d\d)$/;
 export function enforceUniversalModifiers(
   sourceNote: string,
   procedures: Rec[],
-  cptMetaMap: Record<string, { glob_days?: string | null; work_rvu?: number | null; mult_proc?: string | null }>,
+  cptMetaMap: Record<
+    string,
+    { glob_days?: string | null; work_rvu?: number | null; mult_proc?: string | null }
+  >,
   corrections: CorrectionEntry[],
   blockingIssues: string[],
 ) {
@@ -309,7 +346,9 @@ export function enforceUniversalModifiers(
     /\b(\d{1,2}[- ]day\s+global|post[- ]op(?:erative)?|days?\s+ago\b.*\b(?:surgery|appendectomy|cholecystectomy|arthroplasty|repair|resection))\b/i.test(
       norm,
     );
-  const returnToOr = /\breturn(?:ed|ing)?\s+to\s+(?:the\s+)?(?:operating\s+room|\bOR\b)\b/i.test(sourceNote);
+  const returnToOr = /\breturn(?:ed|ing)?\s+to\s+(?:the\s+)?(?:operating\s+room|\bOR\b)\b/i.test(
+    sourceNote,
+  );
   if (inGlobalPeriod && returnToOr && nonEmLines.length > 0) {
     const targetSurgery = nonEmLines[0]!;
     const surgCode = s(targetSurgery["cpt"]).toUpperCase();
@@ -336,8 +375,7 @@ export function enforceUniversalModifiers(
   // 1. Strip Modifier 51 from all excluded code families
   for (const proc of procedures) {
     const code = s(proc["cpt"]).toUpperCase();
-    const isExcluded =
-      MODIFIER_51_EXCLUDED_RE.test(code) || cptMetaMap[code]?.mult_proc === "0";
+    const isExcluded = MODIFIER_51_EXCLUDED_RE.test(code) || cptMetaMap[code]?.mult_proc === "0";
     if (isExcluded && hasMod(proc, "51")) {
       removeMod(proc, "51");
       logCorrection(corrections, {
@@ -357,20 +395,30 @@ export function enforceUniversalModifiers(
     const c = s(p["cpt"] || p["hcpcs"]).toUpperCase();
     if (!c || NO_MOD25_COMPANION_RE.test(c)) return false;
     const gd = cptMetaMap[c]?.glob_days || "";
-    return ["000", "010", "XXX", "ZZZ"].includes(gd) || /^(9046[01]|9047[1-4]|963\d\d|964\d\d|G000[89]|G0010)$/.test(c);
+    return (
+      ["000", "010", "XXX", "ZZZ"].includes(gd) ||
+      /^(9046[01]|9047[1-4]|963\d\d|964\d\d|G000[89]|G0010)$/.test(c)
+    );
   });
 
   const decisionForSurgery =
     /\b(decision\s+(?:to\s+proceed|for\s+surgery)|scheduled\s+for\s+(?:tomorrow|surgery)|emergent\s+surgery|urgent\s+surgery)\b/i.test(
       norm,
     );
-  const isPostOp = /\b(post[- ]op(?:erative)?\s+(?:visit|wound\s+check)|global\s+period\s+follow[- ]up)\b/i.test(norm);
+  const isPostOp =
+    /\b(post[- ]op(?:erative)?\s+(?:visit|wound\s+check)|global\s+period\s+follow[- ]up)\b/i.test(
+      norm,
+    );
 
   for (const em of emLines) {
     const emCode = s(em["cpt"]);
     if ((hasMajorSurgery || decisionForSurgery) && !isPostOp) {
       if (!hasMod(em, "57")) {
-        addMod(em, "57", "Decision for major surgery (90-day global) per CMS Pub 100-04, Ch 12, §40.2.");
+        addMod(
+          em,
+          "57",
+          "Decision for major surgery (90-day global) per CMS Pub 100-04, Ch 12, §40.2.",
+        );
         logCorrection(corrections, {
           line: Number(em["line_number"]) || 1,
           code: `${emCode}-57`,
@@ -380,8 +428,17 @@ export function enforceUniversalModifiers(
           reason: "Appended Modifier 57 for E/M resulting in decision for major surgery.",
         });
       }
-    } else if (mod25EligibleProcs.length > 0 && !hasMod(em, "25") && !hasMod(em, "57") && !isPostOp) {
-      addMod(em, "25", "Significant, separately identifiable E/M service on the same day as a minor procedure/service.");
+    } else if (
+      mod25EligibleProcs.length > 0 &&
+      !hasMod(em, "25") &&
+      !hasMod(em, "57") &&
+      !isPostOp
+    ) {
+      addMod(
+        em,
+        "25",
+        "Significant, separately identifiable E/M service on the same day as a minor procedure/service.",
+      );
       logCorrection(corrections, {
         line: Number(em["line_number"]) || 1,
         code: `${emCode}-25`,
@@ -397,7 +454,9 @@ export function enforceUniversalModifiers(
   for (const proc of nonEmLines) {
     const code = s(proc["cpt"]);
     const mods = Array.isArray(proc["modifiers"]) ? proc["modifiers"] : [];
-    const badMods = mods.filter((m) => ["24", "25", "57"].includes(s(isRec(m) ? m["code"] : m).toUpperCase()));
+    const badMods = mods.filter((m) =>
+      ["24", "25", "57"].includes(s(isRec(m) ? m["code"] : m).toUpperCase()),
+    );
     if (badMods.length > 0) {
       proc["modifiers"] = mods.filter(
         (m) => !["24", "25", "57"].includes(s(isRec(m) ? m["code"] : m).toUpperCase()),
@@ -408,7 +467,8 @@ export function enforceUniversalModifiers(
         before: `${code}-24/25/57`,
         after: code,
         rule_ref: "CPT Modifier 24/25/57 Scope Rule",
-        reason: "Removed E/M-only modifier (24/25/57) erroneously placed on a surgical procedure line.",
+        reason:
+          "Removed E/M-only modifier (24/25/57) erroneously placed on a surgical procedure line.",
       });
     }
   }
@@ -451,7 +511,11 @@ export function enforceUniversalModifiers(
       const sec = ranked[i]!;
       const secCode = s(sec["cpt"]).toUpperCase();
       if (!hasMod(sec, "51")) {
-        addMod(sec, "51", "Multiple surgical procedures performed at the same session (secondary lower-RVU procedure).");
+        addMod(
+          sec,
+          "51",
+          "Multiple surgical procedures performed at the same session (secondary lower-RVU procedure).",
+        );
         logCorrection(corrections, {
           line: Number(sec["line_number"]) || i + 1,
           code: `${secCode}-51`,
@@ -471,7 +535,8 @@ export function enforceUniversalModifiers(
     const local = `${s(proc["evidence_quote"])} ${s(proc["reasoning"])} ${s(proc["description"])}`;
     const needsLaterality =
       ARTHROCENTESIS_CODES.has(code) ||
-      (/^11[46][024][0-6]$/.test(code) && /\b(arm|forearm|hand|leg|thigh|foot|shoulder|knee|ankle|wrist)\b/i.test(local));
+      (/^11[46][024][0-6]$/.test(code) &&
+        /\b(arm|forearm|hand|leg|thigh|foot|shoulder|knee|ankle|wrist)\b/i.test(local));
 
     if (needsLaterality) {
       const hasRight = /\bright\b/i.test(local);
@@ -509,7 +574,10 @@ export function runDeterministicRuleEngine(args: {
   sourceNote: string;
   procedures: Rec[];
   diagnoses?: Rec[];
-  cptMetaMap: Record<string, { glob_days?: string | null; work_rvu?: number | null; mult_proc?: string | null }>;
+  cptMetaMap: Record<
+    string,
+    { glob_days?: string | null; work_rvu?: number | null; mult_proc?: string | null }
+  >;
   corrections: CorrectionEntry[];
   blockingIssues: string[];
 }) {

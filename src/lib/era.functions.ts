@@ -65,7 +65,12 @@ export const reviewDenial = createServerFn({ method: "POST" })
     const summary = summarizeOutcome(parsed);
 
     // De-identify the ERA text and the report before they go to the AI provider.
-    const privacy = await applyPrivacy(context.supabase, context.userId, data.caseId, data.eraText.slice(0, 40_000));
+    const privacy = await applyPrivacy(
+      context.supabase,
+      context.userId,
+      data.caseId,
+      data.eraText.slice(0, 40_000),
+    );
     const suggestionsRaw = await callAIJson<{
       denial_reason_summary?: string;
     }>({
@@ -96,7 +101,15 @@ export const reviewDenial = createServerFn({ method: "POST" })
       .single();
     if (insErr) throw new Error(insErr.message);
 
-    await learnFromOutcome(context.supabase, context.userId, data.caseId, reportRow.report as Record<string, unknown>, summary, "era", parsed);
+    await learnFromOutcome(
+      context.supabase,
+      context.userId,
+      data.caseId,
+      reportRow.report as Record<string, unknown>,
+      summary,
+      "era",
+      parsed,
+    );
 
     return { id: inserted.id, suggestions };
   });
@@ -174,20 +187,55 @@ async function learnFromOutcome(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const sb = supabase as any;
   try {
-    await sb.from("claim_outcomes").insert({ case_id: caseId, user_id: userId, source, outcome: summary.outcome, signals: summary.signals, era: era ?? null });
-  } catch { /* history is best-effort */ }
-  if (summary.outcome !== "paid" && summary.outcome !== "denied_coding") return { learned: false as const, reason: summary.outcome };
+    await sb.from("claim_outcomes").insert({
+      case_id: caseId,
+      user_id: userId,
+      source,
+      outcome: summary.outcome,
+      signals: summary.signals,
+      era: era ?? null,
+    });
+  } catch {
+    /* history is best-effort */
+  }
+  if (summary.outcome !== "paid" && summary.outcome !== "denied_coding")
+    return { learned: false as const, reason: summary.outcome };
   const [caseRes, extRes] = await Promise.all([
     supabase.from("cases").select("payer, date_of_service").eq("id", caseId).maybeSingle(),
-    supabase.from("extracted_data").select("data").eq("case_id", caseId).order("version", { ascending: false }).limit(1),
+    supabase
+      .from("extracted_data")
+      .select("data")
+      .eq("case_id", caseId)
+      .order("version", { ascending: false })
+      .limit(1),
   ]);
-  const rep = report as { procedures?: Array<{ cpt?: string | null; hcpcs?: string | null; place_of_service?: string | null }>; diagnoses?: Array<{ icd10_cm?: string | null }> };
-  const cptSet = (rep.procedures ?? []).map((p) => (p.cpt || p.hcpcs || "").toUpperCase()).filter(Boolean);
+  const rep = report as {
+    procedures?: Array<{
+      cpt?: string | null;
+      hcpcs?: string | null;
+      place_of_service?: string | null;
+    }>;
+    diagnoses?: Array<{ icd10_cm?: string | null }>;
+  };
+  const cptSet = (rep.procedures ?? [])
+    .map((p) => (p.cpt || p.hcpcs || "").toUpperCase())
+    .filter(Boolean);
   const icdSet = (rep.diagnoses ?? []).map((d) => (d.icd10_cm ?? "").toUpperCase()).filter(Boolean);
-  const parts = partsFromCase({ payer: (caseRes.data?.payer as string | null) ?? null, pos: rep.procedures?.[0]?.place_of_service ?? null, dos: (caseRes.data?.date_of_service as string | null) ?? null, extracted: extRes.data?.[0]?.data ?? null, cptSet });
+  const parts = partsFromCase({
+    payer: (caseRes.data?.payer as string | null) ?? null,
+    pos: rep.procedures?.[0]?.place_of_service ?? null,
+    dos: (caseRes.data?.date_of_service as string | null) ?? null,
+    extracted: extRes.data?.[0]?.data ?? null,
+    cptSet,
+  });
   const ok = await recordOutcome(supabase, {
-    parts, kind: summary.outcome === "paid" ? "trusted" : "negative", icdSet,
-    carc: summary.outcome === "denied_coding" ? summary.signals.filter((x) => x.signal === "negative_example").slice(0, 8) : null,
+    parts,
+    kind: summary.outcome === "paid" ? "trusted" : "negative",
+    icdSet,
+    carc:
+      summary.outcome === "denied_coding"
+        ? summary.signals.filter((x) => x.signal === "negative_example").slice(0, 8)
+        : null,
   });
   return { learned: ok, reason: summary.outcome };
 }
@@ -195,14 +243,43 @@ async function learnFromOutcome(
 /** Manual outcome entry. "paid" is restricted to admin/auditor so any user can't poison trusted memory. */
 export const recordManualOutcome = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ caseId: z.string().uuid(), outcome: z.enum(["paid", "denied_coding", "denied_admin"]) }).parse(d))
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        caseId: z.string().uuid(),
+        outcome: z.enum(["paid", "denied_coding", "denied_admin"]),
+      })
+      .parse(d),
+  )
   .handler(async ({ data, context }) => {
     if (data.outcome === "paid") {
-      const { data: roles } = await context.supabase.from("user_roles").select("role").eq("user_id", context.userId).in("role", ["admin", "auditor"]);
-      if (!roles || roles.length === 0) throw new Error("Only an admin or auditor can mark a claim as paid (protects the learning memory).");
+      const { data: roles } = await context.supabase
+        .from("user_roles")
+        .select("role")
+        .eq("user_id", context.userId)
+        .in("role", ["admin", "auditor"]);
+      if (!roles || roles.length === 0)
+        throw new Error(
+          "Only an admin or auditor can mark a claim as paid (protects the learning memory).",
+        );
     }
-    const { data: rep } = await context.supabase.from("coding_reports").select("report").eq("case_id", data.caseId).order("version", { ascending: false }).limit(1).maybeSingle();
+    const { data: rep } = await context.supabase
+      .from("coding_reports")
+      .select("report")
+      .eq("case_id", data.caseId)
+      .order("version", { ascending: false })
+      .limit(1)
+      .maybeSingle();
     if (!rep) throw new Error("No coding report for this case.");
-    const summary = { outcome: data.outcome, signals: [], notes: ["manual entry"] } as ReturnType<typeof summarizeOutcome>;
-    return learnFromOutcome(context.supabase, context.userId, data.caseId, rep.report as Record<string, unknown>, summary, "manual");
+    const summary = { outcome: data.outcome, signals: [], notes: ["manual entry"] } as ReturnType<
+      typeof summarizeOutcome
+    >;
+    return learnFromOutcome(
+      context.supabase,
+      context.userId,
+      data.caseId,
+      rep.report as Record<string, unknown>,
+      summary,
+      "manual",
+    );
   });

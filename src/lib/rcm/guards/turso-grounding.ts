@@ -38,7 +38,9 @@ export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string, omitTim
     const siteRaw = rprMatch[1]!.toLowerCase();
     const range = rprMatch[2]!.replace("-", " cm to ") + " cm";
     const isSimple = /^120[01]/.test(hcpcs);
-    const complexity = isSimple ? "Simple repair of superficial wounds of" : "Intermediate repair of wounds of";
+    const complexity = isSimple
+      ? "Simple repair of superficial wounds of"
+      : "Intermediate repair of wounds of";
     const site = siteRaw.includes("f/e/e/n/l/m")
       ? "face, ears, eyelids, nose, lips and/or mucous membranes"
       : "scalp, neck, axillae, external genitalia, trunk and/or extremities (including hands and feet)";
@@ -64,7 +66,12 @@ export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string, omitTim
   if (emMatch) {
     const isNew = emMatch[1]!.toLowerCase() === "new";
     const statusPhrase = isNew ? "a new patient" : "an established patient";
-    const levelMap: Record<string, string> = { sf: "straightforward", low: "low", mod: "moderate", hi: "high" };
+    const levelMap: Record<string, string> = {
+      sf: "straightforward",
+      low: "low",
+      mod: "moderate",
+      hi: "high",
+    };
     const level = levelMap[emMatch[2]!.toLowerCase()] ?? emMatch[2]!;
     const timeSuffix = omitTime ? "" : ` (${emMatch[3]} minutes)`;
     return `Office or other outpatient visit for the evaluation and management of ${statusPhrase}, which requires a medically appropriate history and/or examination and ${level} level of medical decision making${timeSuffix}`;
@@ -73,7 +80,11 @@ export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string, omitTim
   // Hospital inpatient E/M (99221-99223)
   const hospMatch = /^1st\s+hosp\s+ip\/obs\s+(sf\/low|mod|hi)\s+(\d+)$/i.exec(desc);
   if (hospMatch) {
-    const levelMap: Record<string, string> = { "sf/low": "straightforward or low", mod: "moderate", hi: "high" };
+    const levelMap: Record<string, string> = {
+      "sf/low": "straightforward or low",
+      mod: "moderate",
+      hi: "high",
+    };
     const level = levelMap[hospMatch[1]!.toLowerCase()] ?? hospMatch[1]!;
     const timeSuffix = omitTime ? "" : ` (${hospMatch[2]} minutes)`;
     return `Initial hospital inpatient or observation care, per day, for the evaluation and management of a patient, which requires a medically appropriate history and/or examination and ${level} level of medical decision making${timeSuffix}`;
@@ -98,10 +109,37 @@ export function expandCmsShortDescriptor(hcpcs: string, rawDesc: string, omitTim
 }
 
 const STOP_WORDS = new Set([
-  "the", "and", "for", "with", "without", "initial", "encounter", "patient", "visit",
-  "performed", "required", "administered", "left", "right", "acute", "chronic", "other",
-  "unspecified", "due", "from", "into", "after", "history", "status", "post", "plan",
-  "controlled", "uncontrolled", "stable", "suboptimally", "management",
+  "the",
+  "and",
+  "for",
+  "with",
+  "without",
+  "initial",
+  "encounter",
+  "patient",
+  "visit",
+  "performed",
+  "required",
+  "administered",
+  "left",
+  "right",
+  "acute",
+  "chronic",
+  "other",
+  "unspecified",
+  "due",
+  "from",
+  "into",
+  "after",
+  "history",
+  "status",
+  "post",
+  "plan",
+  "controlled",
+  "uncontrolled",
+  "stable",
+  "suboptimally",
+  "management",
 ]);
 
 function extractClinicalTokens(phrase: string): string[] {
@@ -149,7 +187,10 @@ function expandClinicalSynonyms(phrase: string): string[][] {
     ]);
   }
 
-  if (/\b(excision|lesion)\b/.test(low) && /\b(skin|forearm|arm|trunk|face|scalp|neck|leg|foot|hand)\b/.test(low)) {
+  if (
+    /\b(excision|lesion)\b/.test(low) &&
+    /\b(skin|forearm|arm|trunk|face|scalp|neck|leg|foot|hand)\b/.test(low)
+  ) {
     queries.push(["excision", "benign lesion"]);
     queries.push(["excision", "malignant lesion"]);
   }
@@ -249,7 +290,8 @@ export async function retrieveCodingPackageFromTurso(
       ? "office or other outpatient visit new patient"
       : "office or other outpatient visit established patient",
   );
-  if (/\b(inpatient|admitted)\b/.test(noteLower)) procedurePhrases.push("initial hospital inpatient");
+  if (/\b(inpatient|admitted)\b/.test(noteLower))
+    procedurePhrases.push("initial hospital inpatient");
   if (/\b(tdap|vaccine|immunization)\b/.test(noteLower)) {
     conditionPhrases.push("encounter for immunization");
     procedurePhrases.push("tdap immunization administration");
@@ -266,7 +308,8 @@ export async function retrieveCodingPackageFromTurso(
 
     const searchTerms = [...tokens.slice(0, 3)];
     if (/\bforehead\b/i.test(phrase)) searchTerms[0] = "other part of head";
-    if (/\blaceration\b/i.test(phrase) && !searchTerms.includes("laceration")) searchTerms.push("laceration");
+    if (/\blaceration\b/i.test(phrase) && !searchTerms.includes("laceration"))
+      searchTerms.push("laceration");
 
     const clauses = searchTerms.map(() => `LOWER(long_description) LIKE ?`).join(" AND ");
     const args = searchTerms.map((t) => `%${t}%`);
@@ -371,7 +414,12 @@ export async function retrieveCodingPackageFromTurso(
   }
 
   // 4. Retrieve NCCI PTP edits from `ncci_ptp_edits` (column_1, column_2, modifier, rationale)
-  const ncciEdits: Array<{ column_1: string; column_2: string; modifier: string; rationale: string }> = [];
+  const ncciEdits: Array<{
+    column_1: string;
+    column_2: string;
+    modifier: string;
+    rationale: string;
+  }> = [];
   for (let i = 0; i < candidateCodes.length; i++) {
     for (let j = i + 1; j < candidateCodes.length; j++) {
       try {
@@ -403,7 +451,9 @@ export async function retrieveCodingPackageFromTurso(
     for (const d of icdList) lines.push(`- ${d.code}: ${d.description}`);
   }
   if (cptList.length > 0) {
-    lines.push("\n[VERIFIED CPT/HCPCS CODES FROM DATABASE (with Work RVU, Global Days, Mult-Proc Indicator)]:");
+    lines.push(
+      "\n[VERIFIED CPT/HCPCS CODES FROM DATABASE (with Work RVU, Global Days, Mult-Proc Indicator)]:",
+    );
     for (const c of cptList) {
       lines.push(
         `- ${c.hcpcs}: ${c.description} [wRVU=${c.work_rvu}, Global=${c.glob_days || "N/A"}, MultProc=${c.mult_proc || "N/A"}]`,
@@ -413,7 +463,9 @@ export async function retrieveCodingPackageFromTurso(
   if (mueLimits.length > 0) {
     lines.push("\n[CMS MUE DAILY UNIT LIMITS FROM DATABASE]:");
     for (const m of mueLimits) {
-      lines.push(`- ${m.code}: max ${m.max_units} unit(s)/day (MAI=${m.mai}${m.rationale ? `, ${m.rationale}` : ""})`);
+      lines.push(
+        `- ${m.code}: max ${m.max_units} unit(s)/day (MAI=${m.mai}${m.rationale ? `, ${m.rationale}` : ""})`,
+      );
     }
   }
   if (ncciEdits.length > 0) {
@@ -521,7 +573,8 @@ export async function resolveSpecificIcdFromTurso(
   const wantsLeft = /\bleft\b/.test(ctxLower) && !/\bright\b/.test(ctxLower);
   const wantsInitial = descLower.includes("initial encounter");
   const wantsSubsequent = descLower.includes("subsequent encounter");
-  const wantsOtherHead = categoryPrefix === "S01" && /\b(forehead|brow|temple|cheek|chin|jaw)\b/.test(ctxLower);
+  const wantsOtherHead =
+    categoryPrefix === "S01" && /\b(forehead|brow|temple|cheek|chin|jaw)\b/.test(ctxLower);
 
   let best: { code: string; description: string; score: number } | null = null;
 
@@ -598,7 +651,11 @@ export async function resolveCptByDescriptorAndSize(
 
       let fits = false;
       if (lessMatch && args.sizeCm <= parseFloat(lessMatch[1]!)) fits = true;
-      else if (rangeMatch && args.sizeCm >= parseFloat(rangeMatch[1]!) && args.sizeCm <= parseFloat(rangeMatch[2]!))
+      else if (
+        rangeMatch &&
+        args.sizeCm >= parseFloat(rangeMatch[1]!) &&
+        args.sizeCm <= parseFloat(rangeMatch[2]!)
+      )
         fits = true;
       else if (overMatch && args.sizeCm > parseFloat(overMatch[1]!)) fits = true;
 

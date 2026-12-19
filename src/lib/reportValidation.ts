@@ -75,21 +75,51 @@ export function validateReportFields(
 ): FieldCheck[] {
   const dobRaw = demo?.date_of_birth || demo?.dob || null;
   const checks: FieldCheck[] = [
-    check("patient_name", "Patient name", demo?.patient_name, nameOk, "Name should contain letters only"),
+    check(
+      "patient_name",
+      "Patient name",
+      demo?.patient_name,
+      nameOk,
+      "Name should contain letters only",
+    ),
     check("mrn", "Patient ID / MRN", demo?.mrn ?? demo?.patient_ref),
-    check("date_of_birth", "Date of birth", dobRaw, (v) => isoDate(v) && !futureDate(v), "DOB must be a valid past date"),
+    check(
+      "date_of_birth",
+      "Date of birth",
+      dobRaw,
+      (v) => isoDate(v) && !futureDate(v),
+      "DOB must be a valid past date",
+    ),
     check("age", "Age", demo?.age, (v) => /^\d{1,3}$/.test(v), "Age must be a number"),
     check("sex", "Sex", demo?.sex),
-    check("phone_number", "Phone number", demo?.phone_number, phoneOk, "Phone must contain at least 7 digits"),
+    check(
+      "phone_number",
+      "Phone number",
+      demo?.phone_number,
+      phoneOk,
+      "Phone must contain at least 7 digits",
+    ),
     check("payer_name", "Insurance", insurance?.payer_name),
     check("member_id", "Member ID", insurance?.member_id),
     check("group_number", "Group number", insurance?.group_number),
-    check("date_of_service", "Date of service", encounter?.date_of_service, (v) => isoDate(v) && !futureDate(v), "DOS must be a valid past date"),
+    check(
+      "date_of_service",
+      "Date of service",
+      encounter?.date_of_service,
+      (v) => isoDate(v) && !futureDate(v),
+      "DOS must be a valid past date",
+    ),
     check("place_of_service", "Place of service", encounter?.place_of_service),
     check("facility", "Facility", encounter?.facility),
     check("referring_provider", "Referring provider", encounter?.referring_provider),
     check("rendering_provider", "Rendering provider", encounter?.rendering_provider),
-    check("npi", "NPI", encounter?.npi, (v) => /^\d{10}$/.test(v.replace(/\D/g, "")), "NPI must be exactly 10 digits"),
+    check(
+      "npi",
+      "NPI",
+      encounter?.npi,
+      (v) => /^\d{10}$/.test(v.replace(/\D/g, "")),
+      "NPI must be exactly 10 digits",
+    ),
     check("document_number", "Document number", encounter?.document_number),
   ];
   if (conflicts && conflicts.length > 0) {

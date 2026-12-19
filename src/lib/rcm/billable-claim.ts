@@ -81,7 +81,9 @@ export function buildCanonicalBillableClaim(args: {
   const { report, blockingIssues, unverifiedCount } = args;
   const rawDx = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
   const rawProcs = (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec);
-  const rawRejected = (Array.isArray(report["rejected_codes"]) ? report["rejected_codes"] : []).filter(isRec);
+  const rawRejected = (
+    Array.isArray(report["rejected_codes"]) ? report["rejected_codes"] : []
+  ).filter(isRec);
 
   const rcm = isRec(report["rcm_summary"]) ? (report["rcm_summary"] as Rec) : null;
   const corrections = Array.isArray(rcm?.["corrections"]) ? (rcm!["corrections"] as unknown[]) : [];
@@ -127,7 +129,9 @@ export function buildCanonicalBillableClaim(args: {
       p["hcpcs"] = null;
     }
 
-    const rawPtrs = Array.isArray(p["dx_pointers"]) ? (p["dx_pointers"] as unknown[]).map(Number) : [];
+    const rawPtrs = Array.isArray(p["dx_pointers"])
+      ? (p["dx_pointers"] as unknown[]).map(Number)
+      : [];
 
     let zeroPtrs = rawPtrs
       .filter((n) => Number.isInteger(n) && n >= 1 && n <= diagnoses.length)
@@ -135,7 +139,9 @@ export function buildCanonicalBillableClaim(args: {
 
     if (zeroPtrs.length === 0 && diagnoses.length > 0) {
       zeroPtrs = [primaryZero];
-      invariantViolations.push(`P3: Line ${idx + 1} (${code}) had no valid pointer; linked to primary diagnosis.`);
+      invariantViolations.push(
+        `P3: Line ${idx + 1} (${code}) had no valid pointer; linked to primary diagnosis.`,
+      );
     }
 
     const onePtrs = [...new Set(zeroPtrs)].slice(0, 4).map((z) => z + 1);
@@ -215,7 +221,9 @@ export function buildCanonicalBillableClaim(args: {
 
   const openQueriesCount = queries.length;
   if (unverifiedCount > 0) {
-    invariantViolations.push(`P8: ${unverifiedCount} code(s) have unverified or non-verbatim evidence.`);
+    invariantViolations.push(
+      `P8: ${unverifiedCount} code(s) have unverified or non-verbatim evidence.`,
+    );
   }
   if (openQueriesCount > 0) {
     invariantViolations.push(
@@ -232,12 +240,16 @@ export function buildCanonicalBillableClaim(args: {
   }
 
   // P11: Modifier 51 cannot appear on excluded families or highest-RVU primary surgery
-  const eligibleSurgeries = procedures.filter((p) => !MODIFIER_51_EXCLUDED_RE.test(p.code) && p.work_rvu > 0);
+  const eligibleSurgeries = procedures.filter(
+    (p) => !MODIFIER_51_EXCLUDED_RE.test(p.code) && p.work_rvu > 0,
+  );
   const highestSurgicalRvu = eligibleSurgeries.reduce((max, p) => Math.max(max, p.work_rvu), 0);
   for (const line of procedures) {
     if (line.modifiers.includes("51")) {
       if (MODIFIER_51_EXCLUDED_RE.test(line.code)) {
-        invariantViolations.push(`P11: Modifier 51 erroneously applied to excluded code family ${line.code}.`);
+        invariantViolations.push(
+          `P11: Modifier 51 erroneously applied to excluded code family ${line.code}.`,
+        );
       } else if (eligibleSurgeries.length >= 2 && line.work_rvu === highestSurgicalRvu) {
         invariantViolations.push(
           `P11: Modifier 51 erroneously applied to primary highest-RVU procedure ${line.code}.`,
@@ -249,7 +261,9 @@ export function buildCanonicalBillableClaim(args: {
   // P12: CPT descriptor must not be empty
   for (const line of procedures) {
     if (!line.description || line.description.length < 5) {
-      invariantViolations.push(`P12: Procedure ${line.code} is missing an official CMS CPT descriptor.`);
+      invariantViolations.push(
+        `P12: Procedure ${line.code} is missing an official CMS CPT descriptor.`,
+      );
     }
   }
 
@@ -260,7 +274,8 @@ export function buildCanonicalBillableClaim(args: {
   if (
     inGlobalReturnToOr &&
     procedures.some(
-      (p) => !/^99\d{3}$/.test(p.code) && !p.modifiers.includes("78") && !p.modifiers.includes("79"),
+      (p) =>
+        !/^99\d{3}$/.test(p.code) && !p.modifiers.includes("78") && !p.modifiers.includes("79"),
     )
   ) {
     invariantViolations.push(
@@ -287,7 +302,9 @@ export function buildCanonicalBillableClaim(args: {
   // Fix (D): Unified, transparent scoring so clean_claim and coding_accuracy reflect the exact same issue set
   const scoreNotes: string[] = [];
   if (isReady) {
-    scoreNotes.push("All deterministic coding, NCCI, MUE, pointer, and narrative checks passed (100/100).");
+    scoreNotes.push(
+      "All deterministic coding, NCCI, MUE, pointer, and narrative checks passed (100/100).",
+    );
     if (corrections.length > 0) {
       scoreNotes.push(
         `${corrections.length} deterministic rule alignment${corrections.length === 1 ? "" : "s"} applied cleanly prior to final validation (0 penalty).`,
@@ -295,7 +312,9 @@ export function buildCanonicalBillableClaim(args: {
     }
   } else {
     if (blockingIssues.length > 0) {
-      scoreNotes.push(`-${blockingIssues.length * 10} pts: ${blockingIssues.length} blocking validation issue(s).`);
+      scoreNotes.push(
+        `-${blockingIssues.length * 10} pts: ${blockingIssues.length} blocking validation issue(s).`,
+      );
     }
     if (invariantViolations.length > 0) {
       scoreNotes.push(
@@ -303,10 +322,14 @@ export function buildCanonicalBillableClaim(args: {
       );
     }
     if (unverifiedCount > 0) {
-      scoreNotes.push(`-${unverifiedCount * 15} pts: ${unverifiedCount} unverified evidence quote(s).`);
+      scoreNotes.push(
+        `-${unverifiedCount * 15} pts: ${unverifiedCount} unverified evidence quote(s).`,
+      );
     }
     if (openQueriesCount > 0) {
-      scoreNotes.push(`-${openQueriesCount * 8} pts: ${openQueriesCount} open physician quer${openQueriesCount === 1 ? "y" : "ies"}.`);
+      scoreNotes.push(
+        `-${openQueriesCount * 8} pts: ${openQueriesCount} open physician quer${openQueriesCount === 1 ? "y" : "ies"}.`,
+      );
     }
   }
 

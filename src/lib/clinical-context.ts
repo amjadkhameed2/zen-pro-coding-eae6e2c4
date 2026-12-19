@@ -36,64 +36,264 @@ export type DetailedContext = ClinicalContext & {
 // ---------------------------------------------------------------- triggers
 // Pre-negation: negation word BEFORE the term.
 const PRE_NEG = [
-  "no evidence of", "no signs of", "no sign of", "no history of", "no complaints of", "no complaint of",
-  "negative for", "free of", "absence of", "without evidence of", "not experiencing", "not complaining of",
-  "fails to reveal", "failed to reveal", "denies any", "denied any", "denies", "denied", "deny",
-  "without", "never had", "never", "not present", "not having", "declines", "no", "not", "nor",
+  "no evidence of",
+  "no signs of",
+  "no sign of",
+  "no history of",
+  "no complaints of",
+  "no complaint of",
+  "negative for",
+  "free of",
+  "absence of",
+  "without evidence of",
+  "not experiencing",
+  "not complaining of",
+  "fails to reveal",
+  "failed to reveal",
+  "denies any",
+  "denied any",
+  "denies",
+  "denied",
+  "deny",
+  "without",
+  "never had",
+  "never",
+  "not present",
+  "not having",
+  "declines",
+  "no",
+  "not",
+  "nor",
   "ruled out for",
 ];
 // Pseudo-negation: look like negation but are not (NegEx "pseudo" list).
 const PSEUDO_NEG = [
-  "no change", "no increase", "no decrease", "no further", "not only", "not certain if", "not sure if",
-  "no significant change", "gram negative", "without difficulty", "not necessarily", "no suspicious change",
-  "no new", "not rule out", "cannot rule out", "can not rule out", "not ruled out", "unable to rule out",
+  "no change",
+  "no increase",
+  "no decrease",
+  "no further",
+  "not only",
+  "not certain if",
+  "not sure if",
+  "no significant change",
+  "gram negative",
+  "without difficulty",
+  "not necessarily",
+  "no suspicious change",
+  "no new",
+  "not rule out",
+  "cannot rule out",
+  "can not rule out",
+  "not ruled out",
+  "unable to rule out",
   "no longer",
 ];
 // Post-negation: negation phrase AFTER the term.
 const POST_NEG = [
-  "was ruled out", "were ruled out", "is ruled out", "has been ruled out", "ruled out", "is negative",
-  "was negative", "are negative", "not present", "is absent", "was absent", "unlikely", "is not seen",
-  "not seen", "not identified", "not demonstrated", "free", "resolved completely",
+  "was ruled out",
+  "were ruled out",
+  "is ruled out",
+  "has been ruled out",
+  "ruled out",
+  "is negative",
+  "was negative",
+  "are negative",
+  "not present",
+  "is absent",
+  "was absent",
+  "unlikely",
+  "is not seen",
+  "not seen",
+  "not identified",
+  "not demonstrated",
+  "free",
+  "resolved completely",
 ];
 // Uncertainty (outpatient rule-out / probable / suspected ...).
 const UNCERTAIN = [
-  "rule out", "r/o", "rule-out", "possible", "possibly", "probable", "probably", "suspected",
-  "suspect", "likely", "questionable", "question of", "concern for", "concerning for", "cannot exclude",
-  "can not exclude", "cannot rule out", "can not rule out", "not ruled out", "unable to rule out",
-  "consistent with", "compatible with", "suggestive of", "indicative of", "appears to be", "appear to be",
-  "working diagnosis", "differential includes", "differential diagnosis", "versus", " vs ", " vs. ", "?",
-  "may have", "might have", "could be", "evaluate for", "evaluation for", "assess for", "to exclude", "to rule out",
+  "rule out",
+  "r/o",
+  "rule-out",
+  "possible",
+  "possibly",
+  "probable",
+  "probably",
+  "suspected",
+  "suspect",
+  "likely",
+  "questionable",
+  "question of",
+  "concern for",
+  "concerning for",
+  "cannot exclude",
+  "can not exclude",
+  "cannot rule out",
+  "can not rule out",
+  "not ruled out",
+  "unable to rule out",
+  "consistent with",
+  "compatible with",
+  "suggestive of",
+  "indicative of",
+  "appears to be",
+  "appear to be",
+  "working diagnosis",
+  "differential includes",
+  "differential diagnosis",
+  "versus",
+  " vs ",
+  " vs. ",
+  "?",
+  "may have",
+  "might have",
+  "could be",
+  "evaluate for",
+  "evaluation for",
+  "assess for",
+  "to exclude",
+  "to rule out",
 ];
 const POST_UNCERTAIN = [
-  "is suspected", "is possible", "is likely", "is probable", "versus", " vs ", "cannot be excluded",
-  "can not be excluded", "not ruled out", "is questionable", "may be present", "may be",
+  "is suspected",
+  "is possible",
+  "is likely",
+  "is probable",
+  "versus",
+  " vs ",
+  "cannot be excluded",
+  "can not be excluded",
+  "not ruled out",
+  "is questionable",
+  "may be present",
+  "may be",
 ];
 const FAMILY = [
-  "family history of", "family hx of", "fh:", "fhx", "mother", "father", "mom", "dad", "brother", "sister",
-  "son", "daughter", "grandmother", "grandfather", "grandparent", "aunt", "uncle", "cousin", "maternal",
-  "paternal", "sibling", "siblings", "parent", "parents", "relative", "relatives", "family member",
+  "family history of",
+  "family hx of",
+  "fh:",
+  "fhx",
+  "mother",
+  "father",
+  "mom",
+  "dad",
+  "brother",
+  "sister",
+  "son",
+  "daughter",
+  "grandmother",
+  "grandfather",
+  "grandparent",
+  "aunt",
+  "uncle",
+  "cousin",
+  "maternal",
+  "paternal",
+  "sibling",
+  "siblings",
+  "parent",
+  "parents",
+  "relative",
+  "relatives",
+  "family member",
 ];
 const HISTORICAL = [
-  "history of", "hx of", "h/o", "past history of", "past medical history of", "previous", "prior",
-  "remote", "formerly", "status post", "s/p", "in the past", "years ago", "as a child", "as a teenager",
-  "previously diagnosed", "old", "healed", "personal history of", "pmh:",
+  "history of",
+  "hx of",
+  "h/o",
+  "past history of",
+  "past medical history of",
+  "previous",
+  "prior",
+  "remote",
+  "formerly",
+  "status post",
+  "s/p",
+  "in the past",
+  "years ago",
+  "as a child",
+  "as a teenager",
+  "previously diagnosed",
+  "old",
+  "healed",
+  "personal history of",
+  "pmh:",
 ];
-const HISTORICAL_POST = ["in the past", "years ago", "year ago", "months ago", "as a child", "previously", "was treated", "had been"];
+const HISTORICAL_POST = [
+  "in the past",
+  "years ago",
+  "year ago",
+  "months ago",
+  "as a child",
+  "previously",
+  "was treated",
+  "had been",
+];
 const RESOLVED = [
-  "resolved", "in remission", "no longer", "has resolved", "cleared", "healed", "has been cured", "cured",
-  "now resolved", "since resolved", "remission",
+  "resolved",
+  "in remission",
+  "no longer",
+  "has resolved",
+  "cleared",
+  "healed",
+  "has been cured",
+  "cured",
+  "now resolved",
+  "since resolved",
+  "remission",
 ];
 const PLANNED = [
-  "planned", "scheduled for", "scheduled", "will undergo", "plan to", "plan for", "considering",
-  "to be done", "awaiting", "pending", "recommend", "recommended", "will need", "will have", "to undergo",
-  "candidate for", "referred for",
+  "planned",
+  "scheduled for",
+  "scheduled",
+  "will undergo",
+  "plan to",
+  "plan for",
+  "considering",
+  "to be done",
+  "awaiting",
+  "pending",
+  "recommend",
+  "recommended",
+  "will need",
+  "will have",
+  "to undergo",
+  "candidate for",
+  "referred for",
 ];
 // A positive trigger resets negation scope (NegEx "termination" terms).
 const TERMINATORS = [
-  "but", "however", "although", "except", "though", "yet", "aside from", "apart from", "still",
-  "presents with", "present with", "reports", "complains of", "c/o", "positive for", "notable for",
-  "shows", "demonstrates", "has", "had", "who", "which", "which is", "since", "because",
-  "due to", "secondary to", "currently", "now has", "endorses", "admits to", "admits",
+  "but",
+  "however",
+  "although",
+  "except",
+  "though",
+  "yet",
+  "aside from",
+  "apart from",
+  "still",
+  "presents with",
+  "present with",
+  "reports",
+  "complains of",
+  "c/o",
+  "positive for",
+  "notable for",
+  "shows",
+  "demonstrates",
+  "has",
+  "had",
+  "who",
+  "which",
+  "which is",
+  "since",
+  "because",
+  "due to",
+  "secondary to",
+  "currently",
+  "now has",
+  "endorses",
+  "admits to",
+  "admits",
 ];
 
 const MAX_SCOPE_TOKENS = 8;
@@ -173,7 +373,11 @@ function stripPseudo(text: string): string {
   return out;
 }
 
-const EMPTY: ClinicalContext = { assertion: "unknown", experiencer: "unknown", temporality: "unknown" };
+const EMPTY: ClinicalContext = {
+  assertion: "unknown",
+  experiencer: "unknown",
+  temporality: "unknown",
+};
 
 function analyse(problem: string, evidenceQuote: string) {
   const quote = typeof evidenceQuote === "string" ? evidenceQuote.trim() : "";
@@ -189,7 +393,10 @@ function analyse(problem: string, evidenceQuote: string) {
   if (!mention || mention.index === undefined) return null;
 
   const before = quote.slice(Math.max(0, mention.index - 160), mention.index);
-  const afterAll = quote.slice(mention.index + mention[0].length, mention.index + mention[0].length + 90);
+  const afterAll = quote.slice(
+    mention.index + mention[0].length,
+    mention.index + mention[0].length + 90,
+  );
   const after = afterAll.split(/[.;\n]/)[0] ?? afterAll;
   const clause = clauseScope(before);
   const prefix = cutAtTerminator(clause);
@@ -293,13 +500,22 @@ export function classifyClinicalContextDetailed(
   } else if (temporality === "historical") {
     coding_action = "history_code";
     code_hint = "Z85-Z87 (personal history), Z92 (history of therapy)";
-    rationale = "Historical condition - use a personal-history Z code, not the active-disease code.";
+    rationale =
+      "Historical condition - use a personal-history Z code, not the active-disease code.";
   } else {
     coding_action = "code_as_diagnosis";
     rationale = "Documented as a present condition for the patient.";
   }
 
-  return { assertion, experiencer, temporality, coding_action, code_hint, triggers: [...new Set(triggers)], rationale };
+  return {
+    assertion,
+    experiencer,
+    temporality,
+    coding_action,
+    code_hint,
+    triggers: [...new Set(triggers)],
+    rationale,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -329,9 +545,11 @@ export function addClinicalContext(
     assessment: assessment.map((item) => {
       if (!isRecord(item)) return item;
       const problem = typeof item["problem"] === "string" ? item["problem"] : "";
-      const evidenceQuote = typeof item["evidence_quote"] === "string" ? item["evidence_quote"] : "";
+      const evidenceQuote =
+        typeof item["evidence_quote"] === "string" ? item["evidence_quote"] : "";
       const d = classifyClinicalContextDetailed(problem, evidenceQuote, opts);
-      if (d.assertion === "unknown") return { ...item, ...classifyClinicalContext(problem, evidenceQuote) };
+      if (d.assertion === "unknown")
+        return { ...item, ...classifyClinicalContext(problem, evidenceQuote) };
       return {
         ...item,
         assertion: d.assertion,
@@ -364,6 +582,9 @@ export function tagHistoryLists(extracted: Record<string, unknown>): Record<stri
       : list;
   return {
     ...extracted,
-    history_tagged: { pmh: tag(history["pmh"], "personal"), family_history: tag(history["family_history"], "family") },
+    history_tagged: {
+      pmh: tag(history["pmh"], "personal"),
+      family_history: tag(history["family_history"], "family"),
+    },
   };
 }

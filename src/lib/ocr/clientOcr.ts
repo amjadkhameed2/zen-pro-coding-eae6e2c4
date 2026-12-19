@@ -5,7 +5,13 @@
 //  3. Images go straight to tesseract.js; .txt files are read as-is.
 // Heavy libs are imported dynamically so SSR never evaluates them.
 import { PAGE_BREAK, trimMedicalText, type FilterResult } from "./medicalFilter";
-import { joinWithColumnGaps, normalizeCheckboxes, reviewPage, type OcrLine, type OcrReview } from "../rcm/ocr-confidence";
+import {
+  joinWithColumnGaps,
+  normalizeCheckboxes,
+  reviewPage,
+  type OcrLine,
+  type OcrReview,
+} from "../rcm/ocr-confidence";
 
 export type OcrStage = "pending" | "extracting" | "ocr" | "completed" | "error";
 export type OcrProgress = {
@@ -29,9 +35,16 @@ const MIN_NATIVE_CHARS = 25; // below this a page is treated as scanned
 const RENDER_SCALE = 2.2; // ~160 dpi: good OCR accuracy vs. speed
 
 type TessWord = { text: string; confidence: number };
-type TessData = { text: string; blocks?: Array<{ paragraphs: Array<{ lines: Array<{ words: TessWord[] }> }> }> | null };
+type TessData = {
+  text: string;
+  blocks?: Array<{ paragraphs: Array<{ lines: Array<{ words: TessWord[] }> }> }> | null;
+};
 type TesseractWorker = {
-  recognize: (img: HTMLCanvasElement | File | Blob, opts?: object, out?: { blocks: boolean }) => Promise<{ data: TessData }>;
+  recognize: (
+    img: HTMLCanvasElement | File | Blob,
+    opts?: object,
+    out?: { blocks: boolean },
+  ) => Promise<{ data: TessData }>;
   terminate: () => Promise<unknown>;
 };
 
@@ -66,12 +79,18 @@ export class OcrEngine {
   }
 
   /** Text + per-word confidences (tesseract.js v7 `blocks` output). */
-  async recognizeDetailed(img: HTMLCanvasElement | File | Blob): Promise<{ text: string; lines: OcrLine[] }> {
+  async recognizeDetailed(
+    img: HTMLCanvasElement | File | Blob,
+  ): Promise<{ text: string; lines: OcrLine[] }> {
     const w = await this.get();
     const { data } = await w.recognize(img, {}, { blocks: true });
     const lines: OcrLine[] = [];
-    for (const b of data.blocks ?? []) for (const p of b.paragraphs ?? []) for (const l of p.lines ?? [])
-      lines.push({ words: (l.words ?? []).map((x) => ({ text: x.text, confidence: x.confidence })) });
+    for (const b of data.blocks ?? [])
+      for (const p of b.paragraphs ?? [])
+        for (const l of p.lines ?? [])
+          lines.push({
+            words: (l.words ?? []).map((x) => ({ text: x.text, confidence: x.confidence })),
+          });
     return { text: data.text ?? "", lines };
   }
 
@@ -100,7 +119,11 @@ function itemsToText(items: PdfItem[]): string {
   rows.sort((a, b) => b.y - a.y); // top of page first
   // Wide horizontal gaps (lab tables / columns) become " | " so values stay attached to their column.
   return rows
-    .map((r) => joinWithColumnGaps(r.parts.map((p) => ({ str: p.s, x: p.x, width: p.w }))).replace(/[ \t]{2,}/g, " ").trim())
+    .map((r) =>
+      joinWithColumnGaps(r.parts.map((p) => ({ str: p.s, x: p.x, width: p.w })))
+        .replace(/[ \t]{2,}/g, " ")
+        .trim(),
+    )
     .filter(Boolean)
     .join("\n");
 }
@@ -116,7 +139,8 @@ function preprocess(src: HTMLCanvasElement): HTMLCanvasElement {
   const img = sctx.getImageData(0, 0, src.width, src.height);
   const d = img.data;
   let sum = 0;
-  for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i]! + 0.587 * d[i + 1]! + 0.114 * d[i + 2]!;
+  for (let i = 0; i < d.length; i += 4)
+    sum += 0.299 * d[i]! + 0.587 * d[i + 1]! + 0.114 * d[i + 2]!;
   const mean = sum / (d.length / 4);
   const thr = Math.min(200, Math.max(90, mean * 0.85));
   for (let i = 0; i < d.length; i += 4) {
@@ -129,7 +153,11 @@ function preprocess(src: HTMLCanvasElement): HTMLCanvasElement {
 }
 
 /** Two-pass OCR of a canvas -> normalised text + flagged lines needing coder review. */
-type ReviewAcc = { flagged: Array<ReturnType<typeof reviewPage>["flagged"][number] & { page: number }>; total: number; critical: number };
+type ReviewAcc = {
+  flagged: Array<ReturnType<typeof reviewPage>["flagged"][number] & { page: number }>;
+  total: number;
+  critical: number;
+};
 async function fileToCanvas(file: File | Blob): Promise<HTMLCanvasElement> {
   const bmp = await createImageBitmap(file);
   const c = document.createElement("canvas");
@@ -142,12 +170,19 @@ async function fileToCanvas(file: File | Blob): Promise<HTMLCanvasElement> {
   return c;
 }
 
-async function ocrCanvas(engine: OcrEngine, canvas: HTMLCanvasElement, page: number, review: ReviewAcc): Promise<string> {
+async function ocrCanvas(
+  engine: OcrEngine,
+  canvas: HTMLCanvasElement,
+  page: number,
+  review: ReviewAcc,
+): Promise<string> {
   const p1 = await engine.recognizeDetailed(canvas);
   let p2: { lines: OcrLine[] } | null = null;
   try {
     p2 = await engine.recognizeDetailed(preprocess(canvas));
-  } catch { /* second pass is best-effort */ }
+  } catch {
+    /* second pass is best-effort */
+  }
   const r = reviewPage(p1.lines, p2?.lines ?? null);
   review.total += r.totalLines;
   review.critical += r.criticalFlags;
@@ -261,8 +296,15 @@ export async function extractFileText(
     throw new Error("No readable text found in this file.");
   const text = pages.map((p, i) => `--- Page ${i + 1} ---\n${p}`).join("\n\n");
   const filter = trimMedicalText(pages);
-  const review: OcrReview | null = ocrPages > 0
-    ? { engine: "tesseract(2-pass: raw + binarised)", thresholds: { critical: 95, normal: 85, agreementSlack: 5 }, totalLines: acc.total, flagged: acc.flagged, criticalFlags: acc.critical }
-    : null;
+  const review: OcrReview | null =
+    ocrPages > 0
+      ? {
+          engine: "tesseract(2-pass: raw + binarised)",
+          thresholds: { critical: 95, normal: 85, agreementSlack: 5 },
+          totalLines: acc.total,
+          flagged: acc.flagged,
+          criticalFlags: acc.critical,
+        }
+      : null;
   return { text, pages, pageCount: pages.length, ocrPages, filter, review };
 }
