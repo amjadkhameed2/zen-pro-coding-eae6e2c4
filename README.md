@@ -1,29 +1,39 @@
-# Welcome to your Lovable project
+# ZenPro Coding — AI Medical Billing & Coding
 
-This project was built with [Lovable](https://lovable.dev).
+Built with TanStack Start, React 19, TypeScript, Tailwind v4 and Lovable Cloud (Supabase).
 
-## Build with Lovable
-
-Open your project in the [Lovable editor](https://lovable.dev) and keep building.
-
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: connect the project to GitHub and every change made in Lovable is committed straight to your repository.
-- **Full ownership**: this code is yours. Push to your repository and your changes sync back into Lovable, ready for your next prompt.
-
-## Development
-
-Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
+## Run
 
 ```sh
-git clone <this-repository-url>
-cd <repository-name>
 npm i
-npm run dev
+npm run dev      # http://localhost:8080 (or the port Vite prints)
+npm test         # 167 tests
+npm run build
 ```
 
-## Built with
+Your `.env` (Lovable Cloud connection) is unchanged. The database (`supabase/`, `drizzle/`) is managed by Lovable and was not modified.
 
-- TanStack Start
-- TypeScript
-- React
-- Tailwind CSS
+## What's in the app
+
+| Area | Route | Notes |
+| --- | --- | --- |
+| Login + plans | `/auth` | Sign in / create account, searchable paid-plan details, **Email to buy** |
+| Dashboard | `/dashboard` | KPIs, 14-day activity chart, status donut, recent records, payer mix, admin tables |
+| Upload | `/cases` | OCR + AI coding; each record shows its folder path |
+| Patient folders | `/patients` | **Year / Month / Date / Patient name** tree, search, per-folder ZIP download |
+| Admin | `/admin` | Approvals, practices, API keys, upgrade packs |
+
+### Patient folders
+Folders are derived from each record's patient name and date of service (upload date if no DOS), e.g.
+`2026/12 - December/2026-12-19/Jane Doe`. "Download ZIP" saves the original files in that structure.
+
+### Paid plans / buying
+Edit `src/lib/plans.ts` to change plan names, features and **prices** (`price: null` shows "Request a quote").
+All "Email to buy" buttons open an email to `samdevid02062023@gmail.com` (`BUY_EMAIL` in the same file).
+
+### Privacy
+The login page only searches **plan details**. Patient search requires sign-in (header search, dashboard, `/patients`).
+
+## More docs
+- `docs/UPGRADE.md` — RCM hybrid upgrade setup, required secrets, honest limits, and the Lovable migration roadmap.
+- `upgrade-packs/README.md` — building admin upgrade packs.
