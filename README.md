@@ -7,7 +7,7 @@ Built with TanStack Start, React 19, TypeScript, Tailwind v4 and Lovable Cloud (
 ```sh
 npm i
 npm run dev      # http://localhost:8080 (or the port Vite prints)
-npm test         # 167 tests
+npm test         # 179 tests
 npm run build
 ```
 
@@ -37,3 +37,9 @@ The login page only searches **plan details**. Patient search requires sign-in (
 ## More docs
 - `docs/UPGRADE.md` — RCM hybrid upgrade setup, required secrets, honest limits, and the Lovable migration roadmap.
 - `upgrade-packs/README.md` — building admin upgrade packs.
+
+## Turso (CMS reference database)
+- Admin → Integrations stores the URL/token (or set `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN`).
+- `turso/schema.sql` creates the five core tables the coding gate reads (never alters existing data).
+- Verify your database: `TURSO_DATABASE_URL=libsql://… TURSO_AUTH_TOKEN=… npm run check:turso`
+  (checks tables, columns, row counts and spot-checks codes such as E11.649, R79.1, 99215, 93000).
