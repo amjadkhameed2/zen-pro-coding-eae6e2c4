@@ -1,0 +1,83 @@
+===== Page 1 =====
+
+# Clinical Encounter Record
+Record ID: CC-002A | Synthetic test document
+
+## Patient
+Name: TEST PATIENT LIMA
+Date of birth: 1953-06-15
+Sex: Female
+Member ID: TEST-000016
+
+## Encounter
+Date of service: 2027-05-20
+Place of service (POS): 11
+Provider specialty: Internal Medicine
+Rendering provider: TEST PROVIDER, MD (NPI 0000000000)
+Payer / billing context: commercial_default
+
+## Clinical documentation
+
+Established patient, 74-year-old female, presents with 3 days of
+worsening dyspnea and increasing bilateral lower extremity swelling.
+Reports orthopnea (2 pillows) and paroxysmal nocturnal dyspnea.
+Also reports one episode of lightheadedness and one episode of
+sweating/confusion at home — self-resolved.
+
+PMH:
+- Heart failure with reduced ejection fraction (HFrEF), EF 30%
+- Permanent atrial fibrillation (on warfarin)
+- Chronic kidney disease stage 4 (baseline creatinine 2.2)
+- Type 2 diabetes (on insulin glargine and metformin)
+- COPD (on tiotropium)
+- Hypertension
+
+Home medications reviewed and confirmed.
+
+Data reviewed:
+- Labs (2027-05-19): BNP 1,240 (baseline 400); INR 4.5
+  (therapeutic 2.0–3.0); creatinine 2.8 mg/dL (baseline 2.2);
+  potassium 5.2; A1C 8.1%
+- 12-lead ECG performed in office, reviewed and independently
+  interpreted by the provider: atrial fibrillation with rapid
+  ventricular response (HR 118), no acute ST-T changes
+
+Exam:
+- Vitals: T 37.1 C, HR 118 irregularly irregular, BP 132/78,
+  RR 24, SpO2 92% RA, weight 78 kg (up 2.5 kg from last visit)
+- JVP elevated, bilateral crackles at bases, 2+ pitting edema
+  to mid-shin bilaterally, irregularly irregular heart rate
+- Remainder of exam unremarkable
+
+Assessment:
+1. Acute on chronic systolic heart failure exacerbation
+   (HFrEF, EF 30%).
+2. Permanent atrial fibrillation with rapid ventricular response,
+   supratherapeutic INR (4.5).
+3. CKD stage 4, acute-on-chronic worsening (Cr 2.8 from 2.2).
+4. Type 2 diabetes with recent hypoglycemic episodes
+   (lightheadedness, sweating/confusion at home).
+5. COPD, stable.
+
+Plan:
+1. Increase furosemide from 40 mg PO daily to 80 mg PO BID x 3 days,
+   then reassess.
+2. Increase metoprolol succinate from 50 mg to 100 mg PO daily for
+   rate control.
+3. Hold warfarin x 2 doses; recheck INR in 3 days (INR 4.5 —
+   supratherapeutic).
+4. Reduce insulin glargine from 40 units to 30 units nightly due to
+   recent hypoglycemia.
+5. Start sacubitril/valsartan (Entresto) 24/26 mg PO BID — new
+   therapy for HFrEF.
+6. Order BMP, BNP in 1 week.
+7. Discussed admission for IV diuresis — patient declined; will
+   follow up in 48 hours with strict return precautions.
+
+Medical decision making: high complexity (acute on chronic systolic
+heart failure exacerbation, CKD worsening, supratherapeutic INR,
+hypoglycemia from insulin, prescription drug management requiring
+intensive monitoring, decision regarding hospitalization considered,
+independent interpretation of ECG).
+
+Electronically signed: TEST PROVIDER, MD (synthetic)
