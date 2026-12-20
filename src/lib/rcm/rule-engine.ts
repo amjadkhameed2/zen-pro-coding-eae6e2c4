@@ -1,3 +1,4 @@
+import { isDiagnosticByPctc, isDiagnosticTestCode } from "./component-billing";
 // src/lib/rcm/rule-engine.ts
 // Deterministic Keyword & Auto-Rule Engine (Parts 2 & 3 of General Coding Framework).
 export type CorrectionEntry = {
@@ -318,7 +319,12 @@ export function enforceUniversalModifiers(
   procedures: Rec[],
   cptMetaMap: Record<
     string,
-    { glob_days?: string | null; work_rvu?: number | null; mult_proc?: string | null }
+    {
+      glob_days?: string | null;
+      work_rvu?: number | null;
+      mult_proc?: string | null;
+      pctc_ind?: string | null;
+    }
   >,
   corrections: CorrectionEntry[],
   blockingIssues: string[],
@@ -394,6 +400,9 @@ export function enforceUniversalModifiers(
   const mod25EligibleProcs = nonEmLines.filter((p) => {
     const c = s(p["cpt"] || p["hcpcs"]).toUpperCase();
     if (!c || NO_MOD25_COMPANION_RE.test(c)) return false;
+    // Diagnostic tests (ECG, echo, PFT, EEG/EMG, sleep, vascular, audiology...) never need modifier 25:
+    // CMS marks them with a PC/TC indicator of 1-4, and the code ranges below cover the offline case.
+    if (isDiagnosticByPctc(cptMetaMap[c]?.pctc_ind) || isDiagnosticTestCode(c)) return false;
     const gd = cptMetaMap[c]?.glob_days || "";
     return (
       ["000", "010", "XXX", "ZZZ"].includes(gd) ||

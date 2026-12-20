@@ -10,7 +10,11 @@ export type DxGuardFinding = {
 };
 /** text = evidence quote + reasoning; quote = the evidence quote alone (used for uncertainty wording). */
 type Dx = { code: string; text: string; quote?: string };
-export type DxGuardOptions = { inpatient?: boolean };
+export type DxGuardOptions = { inpatient?: boolean; recordText?: string };
+
+/** The note shows the hypoglycemia was acted on today (dose change, hold, teaching, evaluation). */
+const HYPO_MANAGED_RE =
+  /(?:\b(?:reduc|decreas|lower|adjust|hold|stop|discontinu|titrat|chang)\w*\b[^.\n]{0,80}\b(?:insulin|glargine|lispro|aspart|glipizide|glyburide|glimepiride|sulfonylurea|dose|medication)\b[^.\n]{0,80}\bhypoglyc\w*|\bhypoglyc\w*[^.\n]{0,80}\b(?:reduc|decreas|lower|adjust|hold|stop|discontinu|titrat|chang)\w*\b[^.\n]{0,60}\b(?:insulin|glargine|dose|medication)|\b(?:due to|secondary to|because of)\s+(?:recent\s+)?hypoglyc\w*)/i;
 
 const OBESITY_CLASS: Record<string, string> = { "1": "E66.811", "2": "E66.812", "3": "E66.813" };
 
@@ -110,7 +114,11 @@ export function checkDxGuards(dx: Dx[], opts: DxGuardOptions = {}): DxGuardFindi
             ? "Use E11.641 (with coma)."
             : "Use E11.649 (type 2 with hypoglycemia without coma), and query the provider if the episode was in the past and not addressed at this visit.",
       });
-    if (/^E1[013]\.64/.test(c) && /\b(recent|past|prior|history of|resolved)\b/i.test(t))
+    if (
+      /^E1[013]\.64/.test(c) &&
+      /\b(recent|past|prior|history of|resolved)\b/i.test(t) &&
+      !HYPO_MANAGED_RE.test(`${opts.recordText ?? ""}\n${t}`)
+    )
       out.push({
         severity: "warning",
         code: c,

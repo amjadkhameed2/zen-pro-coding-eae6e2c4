@@ -8,6 +8,12 @@ import { buildCanonicalBillableClaim } from "../billable-claim";
 import { autoCorrectEm, reviewClaim, sanitizeValidation } from "../claim-review";
 import { locateEvidence } from "../clean-claim-score";
 
+import { resolveEcgComponent } from "../component-billing";
+import {
+  correctAnticoagulantCoagulopathy,
+  correctDiabetesHypoglycemia,
+  repairEvidenceKey,
+} from "../dx-corrections";
 type Rec = Record<string, unknown>;
 
 const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
@@ -589,6 +595,55 @@ async function runFinalClaimGateWithTurso(
   report.rcm_summary.corrections = corrections;
 
   const blockingIssues: string[] = [];
+
+  // 0a. The model sometimes emits a mangled key (e.g. `evidence_quot`). Recover the quote before verification
+  //     so a valid diagnosis is not blocked for a formatting slip.
+  for (const row of [...diagnoses, ...procedures]) repairEvidenceKey(row);
+
+  // 0b. General ICD-10-CM corrections that are fully determined by the provider's own wording.
+  for (const fix of [
+    ...correctDiabetesHypoglycemia(diagnoses, sourceNote),
+    ...correctAnticoagulantCoagulopathy(diagnoses, sourceNote),
+  ]) {
+    const row = diagnoses[fix.index];
+    if (!row) continue;
+    row.icd10_cm = fix.to;
+    corrections.push({
+      line: fix.index + 1,
+      code: fix.to,
+      before: fix.from,
+      after: fix.to,
+      rule_ref: fix.rule_ref,
+      reason: fix.reason,
+      applied_by: "RuleEngine",
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  // 0c. ECG global vs technical vs professional component, decided from POS + what the note documents.
+  for (const proc of procedures) {
+    const fix = resolveEcgComponent({
+      code: s(proc.cpt).toUpperCase(),
+      pos: s(proc.place_of_service) || "11",
+      note: sourceNote,
+    });
+    if (!fix) continue;
+    proc.cpt = fix.to;
+    proc.description =
+      fix.to === "93000"
+        ? "Electrocardiogram, routine ECG with at least 12 leads; with interpretation and report"
+        : "Electrocardiogram, routine ECG with at least 12 leads; tracing only, without interpretation and report";
+    corrections.push({
+      line: Number(proc.line_number ?? 1),
+      code: fix.to,
+      before: fix.from,
+      after: fix.to,
+      rule_ref: fix.rule_ref,
+      reason: fix.reason,
+      applied_by: "RuleEngine",
+      timestamp: new Date().toISOString(),
+    });
+  }
 
   // Sync any earlier `em_auto_corrected` into `corrections[]`
   const existingEmFix = isRec(report.rcm_summary.em_auto_corrected)

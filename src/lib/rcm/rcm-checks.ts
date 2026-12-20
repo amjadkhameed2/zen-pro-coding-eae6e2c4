@@ -243,7 +243,7 @@ export function runRcmRules(args: {
         text: `${s(d["evidence_quote"])} ${s(d["reasoning"])}`,
       }))
       .filter((d) => d.code),
-    { inpatient },
+    { inpatient, recordText: args.recordText ?? "" },
   ))
     findings.push({
       severity: g.severity,

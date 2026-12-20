@@ -173,13 +173,61 @@ export function buildCanonicalBillableClaim(args: {
     };
   });
 
+  // CMS-1500 allows at most 4 diagnosis pointers per service line. Make the E/M line carry the highest-ranked
+  // diagnoses (claim order = clinical priority), so a lower-ranked dx never displaces a higher-ranked one.
+  const MAX_POINTERS = 4;
+  const emIdx = procedures.findIndex((l) => /^99(2\d\d|[34]\d\d)$/.test(l.code));
+  const setPointers = (lineIdx: number, zero: number[]) => {
+    const line = procedures[lineIdx]!;
+    line.dx_pointers_zero_based = zero;
+    line.dx_pointers_one_based = zero.map((z) => z + 1);
+    const raw = rawProcs[lineIdx];
+    if (raw) raw["dx_pointers"] = line.dx_pointers_one_based;
+  };
+  if (emIdx >= 0) {
+    const used = new Set<number>(procedures.flatMap((l) => l.dx_pointers_zero_based));
+    const elsewhere = new Set<number>(
+      procedures.flatMap((l, i) => (i === emIdx ? [] : l.dx_pointers_zero_based)),
+    );
+    const ptrs = [...procedures[emIdx]!.dx_pointers_zero_based];
+    let changed = false;
+    for (const dx of diagnoses) {
+      const u = dx.index_zero_based;
+      if (used.has(u)) continue;
+      if (ptrs.length < MAX_POINTERS) {
+        ptrs.push(u);
+        used.add(u);
+        changed = true;
+        continue;
+      }
+      // Replace the lowest-ranked E/M pointer (never the first one) that no other line needs.
+      let worstPos = -1;
+      for (let pos = 1; pos < ptrs.length; pos++) {
+        const z = ptrs[pos]!;
+        if (z > u && !elsewhere.has(z) && (worstPos < 0 || z > ptrs[worstPos]!)) worstPos = pos;
+      }
+      if (worstPos >= 0) {
+        used.delete(ptrs[worstPos]!);
+        ptrs[worstPos] = u;
+        used.add(u);
+        changed = true;
+      }
+    }
+    if (changed) setPointers(emIdx, ptrs);
+  }
+
   if (procedures.length > 0) {
+    // A diagnosis can only be reported as unlinked when every line already holds 4 pointers (CMS-1500 limit).
+    const hasCapacity =
+      emIdx >= 0
+        ? procedures[emIdx]!.dx_pointers_zero_based.length < MAX_POINTERS
+        : procedures.some((l) => l.dx_pointers_zero_based.length < MAX_POINTERS);
     const pointedZero = new Set<number>();
     for (const line of procedures) {
       for (const z of line.dx_pointers_zero_based) pointedZero.add(z);
     }
     for (const dx of diagnoses) {
-      if (!pointedZero.has(dx.index_zero_based)) {
+      if (!pointedZero.has(dx.index_zero_based) && hasCapacity) {
         invariantViolations.push(
           `P4: Diagnosis ${dx.icd10_cm} (#${dx.index_one_based}) is not linked to any procedure line.`,
         );

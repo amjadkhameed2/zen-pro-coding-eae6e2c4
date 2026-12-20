@@ -28,7 +28,15 @@ export async function testTurso(): Promise<{
   try {
     const tables: Record<string, number | null> = {};
     const failures: string[] = [];
-    for (const t of ["cpt_codes", "ncci_ptp_edits", "ncci_mue_limits", "hcpcs_codes"]) {
+    // Every table the coding gate reads. icd10_codes was missing from this check before, so a database
+    // without ICD-10 data looked "Connected" while every diagnosis went unverified.
+    for (const t of [
+      "icd10_codes",
+      "cpt_codes",
+      "hcpcs_codes",
+      "ncci_ptp_edits",
+      "ncci_mue_limits",
+    ]) {
       try {
         const r = await c.execute(`SELECT COUNT(*) AS n FROM ${t}`);
         tables[t] = Number(r.rows[0]?.["n"] ?? 0);
@@ -44,11 +52,16 @@ export async function testTurso(): Promise<{
         tables,
       };
     }
+    const empty = Object.entries(tables)
+      .filter(([, n]) => n === 0)
+      .map(([name]) => name);
     return {
       ok: true,
       message: failures.length
         ? `Connected with table errors: ${failures.join("; ")}`
-        : "Connected.",
+        : empty.length
+          ? `Connected, but these tables have no rows: ${empty.join(", ")}. Load the CMS data.`
+          : "Connected.",
       tables,
     };
   } catch (e) {
