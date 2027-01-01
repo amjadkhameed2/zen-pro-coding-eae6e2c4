@@ -1,5 +1,6 @@
 // src/lib/rcm/guards/universal-cms-rules.guard.ts
 import { resolveCptByDescriptorAndSize } from "./turso-grounding";
+import { ncciMueTableForLine, ncciPtpTableForPos } from "../ncci-tables";
 
 const FACE_ANATOMY_RE =
   /\b(face|facial|forehead|eyebrow|eyelid|cheek|chin|nose|nasal|lip|ear|auricle|mucous\s+membrane)\b/i;
@@ -717,14 +718,23 @@ export async function applyUniversalCmsRules(
       }
     }
 
-    // 3. UNIVERSAL MUE UNIT LIMIT CHECK
-    // Schema: ncci_mue_limits(code, max_units, mai, rationale)
+    // 3. UNIVERSAL MUE UNIT LIMIT CHECK (setting-aware: Hospital Outpatient vs DME vs Practitioner)
     const activeCode = String(proc.cpt || proc.hcpcs || "").trim();
+    const mueTable = ncciMueTableForLine(activeCode, proc.place_of_service);
     try {
-      const mueRes = await turso.execute({
-        sql: `SELECT max_units, mai, rationale FROM ncci_mue_limits WHERE code = ? LIMIT 1`,
-        args: [activeCode],
-      });
+      const mueRes = await turso
+        .execute({
+          sql: `SELECT max_units, mai, rationale FROM ${mueTable} WHERE code = ? LIMIT 1`,
+          args: [activeCode],
+        })
+        .catch(() =>
+          mueTable !== "ncci_mue_limits"
+            ? turso.execute({
+                sql: `SELECT max_units, mai, rationale FROM ncci_mue_limits WHERE code = ? LIMIT 1`,
+                args: [activeCode],
+              })
+            : Promise.resolve({ rows: [] }),
+        );
       if ((mueRes.rows ?? []).length > 0) {
         const maxUnits = Number(mueRes.rows[0].max_units || 0);
         if (maxUnits > 0 && units > maxUnits) {
@@ -739,7 +749,8 @@ export async function applyUniversalCmsRules(
   }
 
   // 4. UNIVERSAL NCCI PTP PAIRWISE BUNDLING & UNNECESSARY MODIFIER 59/XS/XU STRIPPING
-  // Schema: ncci_ptp_edits(column_1, column_2, modifier, rationale)
+  const claimPos = String(procedures[0]?.place_of_service || "11");
+  const ptpTable = ncciPtpTableForPos(claimPos);
   const activeCodes = procedures
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     .map((p: any) => String(p.cpt || p.hcpcs || "").trim())
@@ -751,12 +762,23 @@ export async function applyUniversalCmsRules(
       const c1 = activeCodes[i];
       const c2 = activeCodes[j];
       try {
-        const ptpRes = await turso.execute({
-          sql: `SELECT column_1, column_2, modifier, rationale FROM ncci_ptp_edits 
-                WHERE ((column_1 = ? AND column_2 = ?) OR (column_1 = ? AND column_2 = ?))
-                LIMIT 1`,
-          args: [c1, c2, c2, c1],
-        });
+        const ptpRes = await turso
+          .execute({
+            sql: `SELECT column_1, column_2, modifier, rationale FROM ${ptpTable} 
+                  WHERE ((column_1 = ? AND column_2 = ?) OR (column_1 = ? AND column_2 = ?))
+                  LIMIT 1`,
+            args: [c1, c2, c2, c1],
+          })
+          .catch(() =>
+            ptpTable !== "ncci_ptp_edits"
+              ? turso.execute({
+                  sql: `SELECT column_1, column_2, modifier, rationale FROM ncci_ptp_edits 
+                        WHERE ((column_1 = ? AND column_2 = ?) OR (column_1 = ? AND column_2 = ?))
+                        LIMIT 1`,
+                  args: [c1, c2, c2, c1],
+                })
+              : Promise.resolve({ rows: [] }),
+          );
         if ((ptpRes.rows ?? []).length > 0) {
           const modInd = String(ptpRes.rows[0].modifier || "").trim();
           const col2Code = String(ptpRes.rows[0].column_2 || "").trim();

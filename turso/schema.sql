@@ -53,6 +53,29 @@ CREATE TABLE IF NOT EXISTS ncci_mue_limits (
   rationale TEXT
 );
 
+CREATE TABLE IF NOT EXISTS ncci_ptp_hospital_edits (
+  column_1  TEXT NOT NULL,
+  column_2  TEXT NOT NULL,
+  modifier  TEXT,
+  rationale TEXT,
+  PRIMARY KEY (column_1, column_2)
+);
+
+CREATE TABLE IF NOT EXISTS ncci_mue_hospital_limits (
+  code      TEXT PRIMARY KEY,
+  max_units INTEGER NOT NULL,
+  mai       TEXT,
+  rationale TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ncci_mue_dme_limits (
+  code      TEXT PRIMARY KEY,
+  max_units INTEGER NOT NULL,
+  mai       TEXT,
+  rationale TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_icd10_desc ON icd10_codes (long_description);
 CREATE INDEX IF NOT EXISTS idx_cpt_hcpcs ON cpt_codes (hcpcs);
 CREATE INDEX IF NOT EXISTS idx_ptp_col2 ON ncci_ptp_edits (column_2);
+CREATE INDEX IF NOT EXISTS idx_ptp_hosp_col2 ON ncci_ptp_hospital_edits (column_2);

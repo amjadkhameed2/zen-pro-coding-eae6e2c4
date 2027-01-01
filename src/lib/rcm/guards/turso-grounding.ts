@@ -1,4 +1,6 @@
 // src/lib/rcm/guards/turso-grounding.ts
+import { ncciMueTableForLine, ncciPtpTableForPos } from "../ncci-tables";
+
 export interface GroundedIcdCandidate {
   code: string;
   description: string;
@@ -392,15 +394,29 @@ export async function retrieveCodingPackageFromTurso(
   const cptList = [...cptMap.values()].slice(0, 25);
   const candidateCodes = cptList.map((c) => c.hcpcs);
 
-  // 3. Retrieve MUE limits from `ncci_mue_limits` (code, max_units, mai, rationale)
+  const encPos =
+    (extracted as { encounter?: { place_of_service?: string | null } } | null | undefined)
+      ?.encounter?.place_of_service ?? null;
+
+  // 3. Retrieve MUE limits (setting-aware: Hospital Outpatient vs DME vs Practitioner)
   const mueLimits: Array<{ code: string; max_units: number; mai: string; rationale: string }> = [];
   for (const code of candidateCodes) {
+    const mueTable = ncciMueTableForLine(code, encPos);
     try {
-      const mRes = await turso.execute({
-        sql: `SELECT code, max_units, mai, rationale FROM ncci_mue_limits WHERE code = ? LIMIT 1`,
-        args: [code],
-      });
-      if ((mRes.rows ?? []).length > 0) {
+      const mRes = await turso
+        .execute({
+          sql: `SELECT code, max_units, mai, rationale FROM ${mueTable} WHERE code = ? LIMIT 1`,
+          args: [code],
+        })
+        .catch(() =>
+          mueTable !== "ncci_mue_limits"
+            ? turso.execute({
+                sql: `SELECT code, max_units, mai, rationale FROM ncci_mue_limits WHERE code = ? LIMIT 1`,
+                args: [code],
+              })
+            : null,
+        );
+      if (mRes && (mRes.rows ?? []).length > 0) {
         mueLimits.push({
           code: String(mRes.rows[0].code),
           max_units: Number(mRes.rows[0].max_units || 0),
@@ -413,7 +429,8 @@ export async function retrieveCodingPackageFromTurso(
     }
   }
 
-  // 4. Retrieve NCCI PTP edits from `ncci_ptp_edits` (column_1, column_2, modifier, rationale)
+  // 4. Retrieve NCCI PTP edits (setting-aware: Hospital Outpatient vs Practitioner)
+  const ptpTable = ncciPtpTableForPos(encPos);
   const ncciEdits: Array<{
     column_1: string;
     column_2: string;
@@ -423,13 +440,29 @@ export async function retrieveCodingPackageFromTurso(
   for (let i = 0; i < candidateCodes.length; i++) {
     for (let j = i + 1; j < candidateCodes.length; j++) {
       try {
-        const pRes = await turso.execute({
-          sql: `SELECT column_1, column_2, modifier, rationale FROM ncci_ptp_edits
-                WHERE ((column_1 = ? AND column_2 = ?) OR (column_1 = ? AND column_2 = ?))
-                LIMIT 1`,
-          args: [candidateCodes[i], candidateCodes[j], candidateCodes[j], candidateCodes[i]],
-        });
-        if ((pRes.rows ?? []).length > 0) {
+        const pRes = await turso
+          .execute({
+            sql: `SELECT column_1, column_2, modifier, rationale FROM ${ptpTable}
+                  WHERE ((column_1 = ? AND column_2 = ?) OR (column_1 = ? AND column_2 = ?))
+                  LIMIT 1`,
+            args: [candidateCodes[i], candidateCodes[j], candidateCodes[j], candidateCodes[i]],
+          })
+          .catch(() =>
+            ptpTable !== "ncci_ptp_edits"
+              ? turso.execute({
+                  sql: `SELECT column_1, column_2, modifier, rationale FROM ncci_ptp_edits
+                        WHERE ((column_1 = ? AND column_2 = ?) OR (column_1 = ? AND column_2 = ?))
+                        LIMIT 1`,
+                  args: [
+                    candidateCodes[i],
+                    candidateCodes[j],
+                    candidateCodes[j],
+                    candidateCodes[i],
+                  ],
+                })
+              : null,
+          );
+        if (pRes && (pRes.rows ?? []).length > 0) {
           ncciEdits.push({
             column_1: String(pRes.rows[0].column_1),
             column_2: String(pRes.rows[0].column_2),

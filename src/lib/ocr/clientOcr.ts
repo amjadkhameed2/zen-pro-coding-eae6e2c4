@@ -31,7 +31,7 @@ export type OcrOutput = {
   review: OcrReview | null; // field-aware confidence review of scanned pages (null for native text)
 };
 
-const MIN_NATIVE_CHARS = 25; // below this a page is treated as scanned
+const MIN_NATIVE_CHARS = 60; // below this (after stripping page numbers) a page is treated as scanned
 const RENDER_SCALE = 2.2; // ~160 dpi: good OCR accuracy vs. speed
 
 type TessWord = { text: string; confidence: number };
@@ -222,9 +222,12 @@ async function ocrPdf(
       });
       const page = await pdf.getPage(i);
       const content = await page.getTextContent();
-      let text = itemsToText(content.items as unknown as PdfItem[]);
+      let text = normalizeCheckboxes(itemsToText(content.items as unknown as PdfItem[])).text;
+      const substantiveChars = text
+        .replace(/page\s+\d+\s*(?:of|\/)\s*\d+/gi, "")
+        .replace(/\s/g, "").length;
 
-      if (text.replace(/\s/g, "").length < MIN_NATIVE_CHARS) {
+      if (substantiveChars < MIN_NATIVE_CHARS) {
         // Scanned page -> render + Tesseract
         ocrPages++;
         onProgress({

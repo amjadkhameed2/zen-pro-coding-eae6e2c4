@@ -52,6 +52,14 @@ const KEEP: Array<{ name: string; re: RegExp }> = [
     re: /^(tests?\s+(performed|done|obtained|completed)|(in[- ]?office|office|point[- ]of[- ]care|poc|bedside)\s+(tests?|testing|procedures?|services?|diagnostics?|labs?)|services?\s+(performed|rendered|provided)|diagnostic\s+(tests?|studies)\s+(performed|done)|procedures?\s+(done|completed)|time\s+statement|total\s+time|counsel(l)?ing|screenings?)\b/i,
   },
   {
+    name: "Past Medical / Surgical History",
+    re: /^(past\s+(medical|surgical)\s+history|pmh|psh|surgical\s+history|medical\s+history|immunizations?)\b/i,
+  },
+  {
+    name: "Vitals / Physical Exam",
+    re: /^(vitals?|vital\s+signs|physical\s+exam(ination)?|pe|objective)\b/i,
+  },
+  {
     name: "Plan",
     re: /^(plan|disposition|follow[\s-]?up|recommendations?|discharge\s+(plan|instructions)|treatment\s+plan)\b/i,
   },
@@ -59,14 +67,14 @@ const KEEP: Array<{ name: string; re: RegExp }> = [
 
 // ---- 2. Headings that END a kept section (non-clinical / low-value) --------
 const DROP_HEADING =
-  /^(review\s+of\s+systems|ros|past\s+(medical|surgical|family|social)\s+history|pmh|psh|family\s+history|social\s+history|allergies|immunizations?|physical\s+exam(ination)?|pe|vitals?|vital\s+signs|insurance(\s+information)?|billing(\s+information)?|guarantor|consent|authorization|disclaimer|confidentiality|privacy|notice|terms|signature|electronically\s+signed|attestation|legal|advance\s+directives?|education|patient\s+instructions)\b/i;
+  /^(review\s+of\s+systems|ros|family\s+history|social\s+history|allergies|insurance(\s+information)?|billing(\s+information)?|guarantor|consent|authorization|disclaimer|confidentiality|privacy|notice|terms|signature|electronically\s+signed|attestation|legal|advance\s+directives?|education|patient\s+instructions)\b/i;
 
 // ---- 3. Demographic / encounter / MDM lines we must never lose -------------
 const KEEP_LINE =
   /\b(patient(\s+name)?|name|dob|date\s+of\s+birth|mrn|account|acct|sex|gender|age|dos|date\s+of\s+(service|visit|procedure|surgery|admission|discharge)|visit\s+date|encounter|document\s*(no|number|#)|doc\s*#|insurance|payer|member\s*id|policy|group\s*(no|number|#)|npi|provider|physician|surgeon|attending|referring|rendering|place\s+of\s+service|pos|facility|specialty|total\s+time|time\s+spent|minutes?|start\s+time|stop\s+time|end\s+time|medical\s+decision\s+making|mdm)\b\s*[:#-]/i;
 // In-office services, procedures & MDM statements must never be filtered out.
 const SERVICE_LINE =
-  /\b(ecg|ekg|electrocardiogram|point[- ]of[- ]care|poc\b|clia|cryotherapy|cryosurgery|liquid nitrogen|destruction of|biopsy|excision|injection|injected|administered|vaccine|spirometry|nebuli[sz]er|dipstick|swab|venipuncture|tracing|interpret\w*|consent obtained|high\s+complexity|moderate\s+complexity|low\s+complexity|decision\s+(to\s+proceed|for\s+surgery)|ultrasound|labs?\s+confirmed)\b/i;
+  /\b(ecg|ekg|electrocardiogram|point[- ]of[- ]care|poc\b|clia|cryotherapy|cryosurgery|liquid nitrogen|destruction of|biopsy|excision|laceration|repair|sutur\w*|debridement|incision\s+and\s+drainage|i\s*&\s*d|injection|injected|administered|vaccine|spirometry|nebuli[sz]er|dipstick|swab|venipuncture|tracing|interpret\w*|consent obtained|high\s+complexity|moderate\s+complexity|low\s+complexity|decision\s+(to\s+proceed|for\s+surgery)|ultrasound|labs?\s+confirmed|bmi|a1c|hba1c|egfr|creatinine|troponin)\b/i;
 const TIME_LINE = /\b(\d{1,3})\s*(min(ute)?s?|hours?|hrs?)\b/i;
 
 // ---- 4. Boilerplate to remove ----------------------------------------------

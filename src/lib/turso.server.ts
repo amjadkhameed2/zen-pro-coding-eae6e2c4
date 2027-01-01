@@ -45,6 +45,18 @@ export async function testTurso(): Promise<{
         failures.push(`${t}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    for (const t of [
+      "ncci_ptp_hospital_edits",
+      "ncci_mue_hospital_limits",
+      "ncci_mue_dme_limits",
+    ]) {
+      try {
+        const r = await c.execute(`SELECT COUNT(*) AS n FROM ${t}`);
+        tables[t] = Number(r.rows[0]?.["n"] ?? 0);
+      } catch {
+        /* optional setting-specific tables */
+      }
+    }
     if (Object.values(tables).every((count) => count === null)) {
       return {
         ok: false,

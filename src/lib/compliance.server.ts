@@ -7,6 +7,7 @@
 // breaks the pipeline; the result just records what could not be checked.
 import { getTurso } from "./turso.server";
 import { verifyIcd10, verifyHcpcs, lookupRxNorm } from "./nlm.server";
+import { ncciMueTableForLine, ncciPtpTableForPos, normalizePos } from "./rcm/ncci-tables";
 
 type Row = Record<string, unknown>;
 type CmsRow = Record<string, string | number | null>;
@@ -79,6 +80,7 @@ type Report = {
     line_number?: number | null;
     cpt?: string | null;
     hcpcs?: string | null;
+    place_of_service?: string | null;
     modifiers?: Array<{ code?: string } | string>;
     units?: { value?: number } | number;
   }>;
@@ -165,16 +167,22 @@ export async function runComplianceChecks(opts: {
       ? opts.dateOfService
       : null;
 
+  const encPos = normalizePos(
+    (opts.extracted as { encounter?: { place_of_service?: string | null } } | null)?.encounter
+      ?.place_of_service,
+  );
   const lines = (opts.report.procedures ?? [])
     .map((p) => ({
       line: p.line_number ?? null,
       code: str(p.cpt || p.hcpcs).toUpperCase(),
+      pos: normalizePos(p.place_of_service) || encPos,
       units: Number(typeof p.units === "number" ? p.units : (p.units?.value ?? 1)) || 1,
       modifiers: (p.modifiers ?? [])
         .map((m) => str(typeof m === "string" ? m : m.code).toUpperCase())
         .filter(Boolean),
     }))
     .filter((l) => l.code);
+  const claimPos = lines.find((l) => l.pos)?.pos || encPos;
 
   const result: ComplianceResult = {
     turso_available: false,
@@ -324,20 +332,38 @@ export async function runComplianceChecks(opts: {
         findings.push(...checkEmWithProcedure(lines, glob));
       }
 
-      // 2. NCCI PTP edits for every pair
+      // 2. NCCI PTP edits for every pair (setting-aware: Hospital Outpatient vs Practitioner)
+      const ptpTable = ncciPtpTableForPos(claimPos);
+      const queryPtp = async (sqlTemplate: (table: string) => string, args: string[]) => {
+        try {
+          return await turso.execute({ sql: sqlTemplate(ptpTable), args });
+        } catch {
+          if (ptpTable !== "ncci_ptp_edits") {
+            return await turso.execute({ sql: sqlTemplate("ncci_ptp_edits"), args });
+          }
+          throw new Error("NCCI PTP query failed");
+        }
+      };
+
       if (codes.length > 1) {
         // Only ACTIVE edits: CMS marks live edits with Deletion Date "*" (or blank). Tables loaded without
         // a deletion_date column (active rows only) fall back to the plain query.
-        const ptpSql = `SELECT column_1, column_2, modifier, rationale FROM ncci_ptp_edits
-                WHERE column_1 IN (${placeholders(codes.length)}) AND column_2 IN (${placeholders(codes.length)})`;
         const ptpArgs = [...codes, ...codes];
         const todayIso = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-        const ptp = await turso
-          .execute({
-            sql: `${ptpSql} AND (deletion_date IS NULL OR TRIM(deletion_date) IN ('', '*') OR REPLACE(TRIM(deletion_date), '-', '') > ?)`,
-            args: [...ptpArgs, todayIso],
-          })
-          .catch(() => turso.execute({ sql: ptpSql, args: ptpArgs }));
+        const ptp = await queryPtp(
+          (tbl) =>
+            `SELECT column_1, column_2, modifier, rationale FROM ${tbl}
+             WHERE column_1 IN (${placeholders(codes.length)}) AND column_2 IN (${placeholders(codes.length)})
+             AND (deletion_date IS NULL OR TRIM(deletion_date) IN ('', '*') OR REPLACE(TRIM(deletion_date), '-', '') > ?)`,
+          [...ptpArgs, todayIso],
+        ).catch(() =>
+          queryPtp(
+            (tbl) =>
+              `SELECT column_1, column_2, modifier, rationale FROM ${tbl}
+               WHERE column_1 IN (${placeholders(codes.length)}) AND column_2 IN (${placeholders(codes.length)})`,
+            ptpArgs,
+          ),
+        );
         for (const r of ptp.rows) {
           const c1 = str(r["column_1"]).toUpperCase(),
             c2 = str(r["column_2"]).toUpperCase();
@@ -378,10 +404,11 @@ export async function runComplianceChecks(opts: {
       if (codes.length > 1) {
         const edited = new Set<string>();
         try {
-          const ptp2 = await turso.execute({
-            sql: `SELECT column_2 FROM ncci_ptp_edits WHERE column_1 IN (${placeholders(codes.length)}) AND column_2 IN (${placeholders(codes.length)}) AND TRIM(modifier) = '1'`,
-            args: [...codes, ...codes],
-          });
+          const ptp2 = await queryPtp(
+            (tbl) =>
+              `SELECT column_2 FROM ${tbl} WHERE column_1 IN (${placeholders(codes.length)}) AND column_2 IN (${placeholders(codes.length)}) AND TRIM(modifier) = '1'`,
+            [...codes, ...codes],
+          );
           for (const r of ptp2.rows) edited.add(str(r["column_2"]).toUpperCase());
           for (const l of lines) {
             if (
@@ -403,27 +430,50 @@ export async function runComplianceChecks(opts: {
         }
       }
 
-      // 3. MUE limits
-      const mue = await turso.execute({
-        sql: `SELECT code, max_units, mai, rationale FROM ncci_mue_limits WHERE code IN (${placeholders(codes.length)})`,
-        args: codes,
-      });
-      for (const r of mue.rows) {
-        const code = str(r["code"]).toUpperCase();
-        const max = Number(r["max_units"]);
-        // sum units for same code across lines (MUE is per day per code)
-        const total = lines.filter((l) => l.code === code).reduce((s, l) => s + l.units, 0);
-        if (Number.isFinite(max) && total > max) {
-          findings.push({
-            severity: str(r["mai"]) === "1" ? "error" : "warning",
-            area: "mue",
-            code,
-            message: `MUE: ${total} units of ${code} billed; daily limit is ${max} (MAI ${str(r["mai"]) || "?"}).`,
-            suggestion:
-              str(r["mai"]) === "3"
-                ? "Limit is clinical-benchmark based; documentation can support a higher count."
-                : "Reduce units to the MUE or split per documented rules.",
+      // 3. MUE limits (setting-aware: Hospital Outpatient vs DME vs Practitioner)
+      const codesByMueTable = new Map<string, string[]>();
+      for (const l of lines) {
+        const tbl = ncciMueTableForLine(l.code, l.pos || claimPos);
+        const list = codesByMueTable.get(tbl) ?? [];
+        if (!list.includes(l.code)) list.push(l.code);
+        codesByMueTable.set(tbl, list);
+      }
+      for (const [tbl, tblCodes] of codesByMueTable) {
+        let mueRows: Row[] = [];
+        try {
+          const mue = await turso.execute({
+            sql: `SELECT code, max_units, mai, rationale FROM ${tbl} WHERE code IN (${placeholders(tblCodes.length)})`,
+            args: tblCodes,
           });
+          mueRows = mue.rows as unknown as Row[];
+        } catch {
+          if (tbl !== "ncci_mue_limits") {
+            const mue = await turso
+              .execute({
+                sql: `SELECT code, max_units, mai, rationale FROM ncci_mue_limits WHERE code IN (${placeholders(tblCodes.length)})`,
+                args: tblCodes,
+              })
+              .catch(() => null);
+            if (mue) mueRows = mue.rows as unknown as Row[];
+          }
+        }
+        for (const r of mueRows) {
+          const code = str(r["code"]).toUpperCase();
+          const max = Number(r["max_units"]);
+          // sum units for same code across lines (MUE is per day per code)
+          const total = lines.filter((l) => l.code === code).reduce((s, l) => s + l.units, 0);
+          if (Number.isFinite(max) && total > max) {
+            findings.push({
+              severity: str(r["mai"]) === "1" ? "error" : "warning",
+              area: "mue",
+              code,
+              message: `MUE: ${total} units of ${code} billed; daily limit is ${max} (MAI ${str(r["mai"]) || "?"}).`,
+              suggestion:
+                str(r["mai"]) === "3"
+                  ? "Limit is clinical-benchmark based; documentation can support a higher count."
+                  : "Reduce units to the MUE or split per documented rules.",
+            });
+          }
         }
       }
 
@@ -495,9 +545,14 @@ export async function runComplianceChecks(opts: {
             });
             continue;
           }
-          const term = str(r["termination_date"]),
-            eff = str(r["effective_date"]);
-          if (term && (!dos || term < dos)) {
+          const normYmd = (v: string) => {
+            const d = v.replace(/\D/g, "");
+            return d.length === 8 && !/^0+$/.test(d) ? d : "";
+          };
+          const term = normYmd(str(r["termination_date"]));
+          const eff = normYmd(str(r["effective_date"]));
+          const dosYmd = dos ? dos.replace(/-/g, "") : "";
+          if (term && (!dosYmd || term < dosYmd)) {
             findings.push({
               severity: "error",
               area: "hcpcs",
@@ -506,7 +561,7 @@ export async function runComplianceChecks(opts: {
               suggestion: "Replace with the current code.",
             });
           }
-          if (eff && dos && eff > dos) {
+          if (eff && dosYmd && eff > dosYmd) {
             findings.push({
               severity: "error",
               area: "hcpcs",
