@@ -45,20 +45,40 @@ export async function verifyLcdNcdMedicalNecessity(
   // Apply Medicare LCD/NCD & CMS coverage articles ONLY when payer is Medicare
   if (!/medicare/i.test(String(resolvedPayer))) {
     if (report.rcm_summary?.scores?.medical_necessity) {
-      report.rcm_summary.scores.medical_necessity.verified = true;
-      report.rcm_summary.scores.medical_necessity.basis =
-        "Commercial / General payer selected — standard billing guidelines applied (Medicare LCD/NCD policies skipped)";
+      report.rcm_summary.scores.medical_necessity.verified = false;
+      report.rcm_summary.scores.medical_necessity.basis = resolvedPayer
+        ? `Non-Medicare payer (${resolvedPayer}) — payer-specific coverage policy not verified (Medicare LCD/NCD skipped)`
+        : "Unknown payer — payer-specific coverage policy not verified";
     }
     return;
   }
 
-  if (!turso?.execute) return;
+  if (!turso?.execute) {
+    if (report.rcm_summary?.scores?.medical_necessity) {
+      report.rcm_summary.scores.medical_necessity.verified = false;
+      report.rcm_summary.scores.medical_necessity.basis =
+        "Medicare LCD/NCD database unavailable — medical necessity not verified";
+    }
+    return;
+  }
 
   // Verify cms_article table exists and has data
   try {
     const metaCheck = await turso.execute(`SELECT COUNT(*) AS n FROM cms_article`);
-    if (Number(metaCheck.rows?.[0]?.n ?? 0) === 0) return;
+    if (Number(metaCheck.rows?.[0]?.n ?? 0) === 0) {
+      if (report.rcm_summary?.scores?.medical_necessity) {
+        report.rcm_summary.scores.medical_necessity.verified = false;
+        report.rcm_summary.scores.medical_necessity.basis =
+          "CMS LCD/NCD article table is empty — medical necessity not verified";
+      }
+      return;
+    }
   } catch {
+    if (report.rcm_summary?.scores?.medical_necessity) {
+      report.rcm_summary.scores.medical_necessity.verified = false;
+      report.rcm_summary.scores.medical_necessity.basis =
+        "CMS LCD/NCD article table unavailable — medical necessity not verified";
+    }
     return; // Table not loaded yet
   }
 
@@ -206,11 +226,19 @@ export async function verifyLcdNcdMedicalNecessity(
   if (report.validation) {
     report.validation.lcd_ncd_flags = lcdFlags;
   }
+  const isMa = /advantage|part\s*c|replacement|\bma\b|\bhmo\b/i.test(String(resolvedPayer));
   if (report.rcm_summary?.scores?.medical_necessity) {
-    report.rcm_summary.scores.medical_necessity.verified = true;
+    report.rcm_summary.scores.medical_necessity.verified = checkedLines > 0 || !isMa;
+    if (checkedLines > 0) {
+      report.rcm_summary.scores.medical_necessity.score = Math.round(
+        (passedLines / checkedLines) * 100,
+      );
+    }
     report.rcm_summary.scores.medical_necessity.basis =
       checkedLines > 0
-        ? `${passedLines}/${checkedLines} LCD-governed procedures verified against CMS Medicare Coverage Database`
-        : `${procedures.length}/${procedures.length} procedures verified (no restrictive LCD ICD-10 policies apply)`;
+        ? `${passedLines}/${checkedLines} LCD-governed procedures verified against CMS Medicare Coverage Database${isMa ? " (Medicare Advantage plan-specific policy not verified)" : ""}`
+        : isMa
+          ? "Medicare Advantage plan-specific coverage policy not verified (no Original Medicare restrictive LCD applied)"
+          : `${procedures.length}/${procedures.length} procedures verified (no restrictive LCD ICD-10 policies apply)`;
   }
 }

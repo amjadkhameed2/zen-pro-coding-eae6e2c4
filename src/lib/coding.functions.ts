@@ -23,6 +23,7 @@ import {
   retrieveCodingPackageFromTurso,
 } from "./rcm/guards/turso-grounding";
 import { runFinalClaimGate } from "./rcm/guards/claim-gate.validator";
+import { resolvePayerContext } from "./rcm/payer";
 
 const MODEL = "k-exaone";
 
@@ -407,8 +408,13 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
       documentation_gaps?: unknown;
       validation?: unknown;
     };
+    const payerResolution = resolvePayerContext({
+      casePayer: caseRow?.payer ?? null,
+      extracted: extractedJson,
+    });
+    const resolvedPayer = payerResolution.payer_name;
     const ctxParts = partsFromCase({
-      payer: caseRow?.payer ?? null,
+      payer: resolvedPayer,
       dos:
         (extractedJson as { encounter?: { date_of_service?: string | null } }).encounter
           ?.date_of_service ??
@@ -430,7 +436,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
         { role: "system", content: await promptFor("orchestrator", CODING_ORCHESTRATOR_PROMPT) },
         {
           role: "user",
-          content: `CASE SPECIALTY: ${caseRow?.specialty ?? "unspecified"}\nCASE PAYER: ${caseRow?.payer ?? "not specified — infer the payer from the record's insurance data and state which ruleset you applied"}\nTODAY'S DATE: ${new Date().toISOString().slice(0, 10)}\nCODING SETTING RULE: ${/^(21|51|61)$/.test((ctxParts.pos ?? "").replace(/\D/g, "")) ? "facility/inpatient (uncertain diagnoses may be coded per Section II.H/III.C)" : "professional/outpatient (never code probable/suspected/rule-out diagnoses; code signs/symptoms instead - Section IV.H)"}${explicitEmHint}${memoryPromptHint(ctxMemory.rows)}\n\n${dbPackage.formatted_prompt_block ? dbPackage.formatted_prompt_block + "\n\n" : ""}EXTRACTED CLINICAL DATA (JSON, de-identified):\n${JSON.stringify(extractedDeid, null, 2)}\n\nORIGINAL RECORD TEXT (de-identified, for evidence quotes):\n${aiText.slice(0, 200_000)}`,
+          content: `CASE SPECIALTY: ${caseRow?.specialty ?? "unspecified"}\nCASE PAYER: ${resolvedPayer ?? "unknown — payer not specified in case or record; do NOT assume General"}\nTODAY'S DATE: ${new Date().toISOString().slice(0, 10)}\nCODING SETTING RULE: ${/^(21|51|61)$/.test((ctxParts.pos ?? "").replace(/\D/g, "")) ? "facility/inpatient (uncertain diagnoses may be coded per Section II.H/III.C)" : "professional/outpatient (never code probable/suspected/rule-out diagnoses; code signs/symptoms instead - Section IV.H)"}${explicitEmHint}${memoryPromptHint(ctxMemory.rows)}\n\n${dbPackage.formatted_prompt_block ? dbPackage.formatted_prompt_block + "\n\n" : ""}EXTRACTED CLINICAL DATA (JSON, de-identified):\n${JSON.stringify(extractedDeid, null, 2)}\n\nORIGINAL RECORD TEXT (de-identified, for evidence quotes):\n${aiText.slice(0, 200_000)}`,
         },
       ],
     });
@@ -447,7 +453,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     const ver = await buildVerification(
       report as unknown as Record<string, unknown>,
       dosTrue,
-      caseRow?.payer ?? null,
+      resolvedPayer,
       extractedJson,
     );
 
@@ -479,7 +485,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     const validated = await runComplianceValidation(
       rawFixed as unknown as Record<string, unknown>,
       aiText,
-      caseRow?.payer ?? null,
+      resolvedPayer,
       ver.promptBlock + groundedIcdBlock,
       skipValidation,
     );
@@ -490,14 +496,15 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     const emFix = autoCorrectEm(
       fix.report as never,
       extractedJson,
-      /medicare/i.test(caseRow?.payer ?? ""),
+      payerResolution.payer_class === "MEDICARE_FFS" ||
+        payerResolution.payer_class === "MEDICARE_ADVANTAGE",
       fullText,
     );
     const fc = await finalChecksWithCoverage(
       emFix.report as never,
       dosTrue,
       extractedJson,
-      caseRow?.payer ?? null,
+      resolvedPayer,
       fix,
     );
     const finalReport = fc.finalReport as typeof restoredReport;
@@ -510,7 +517,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
       memory: fullMemory.grade,
       privacy,
       ocrFlagsOpen: await openOcrFlags(data.caseId),
-      payer: caseRow?.payer ?? null,
+      payer: resolvedPayer,
       extracted: extractedJson,
       corrections: fix,
     });
@@ -518,11 +525,17 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     let baseFinalReport = {
       ...finalizeReport(finalReport as never, validation, rcm_summary.review, fullText),
       rcm_summary,
+      payer_context: payerResolution,
     } as Record<string, unknown>;
+    const facilityState =
+      (extractedJson as { encounter?: { facility_state?: string | null } }).encounter
+        ?.facility_state ?? null;
     if (turso) {
       baseFinalReport = await runFinalClaimGate(turso, fullText, baseFinalReport, {
         dosList: dosTrue ? [dosTrue] : [],
-        payer: caseRow?.payer ?? null,
+        payer: resolvedPayer,
+        state: facilityState,
+        extracted: extractedJson,
       });
       const gateScores = (
         baseFinalReport["validation_result"] as
@@ -629,7 +642,6 @@ export const recodeFromChat = createServerFn({ method: "POST" })
         .order("created_at", { ascending: true }),
     ]);
 
-    const casePayer = (caseRes.data?.payer as string | null) ?? null;
     const docs = (docsRes.data ?? []).filter((d) => d.ocr_status === "done" && d.ocr_text);
     if (docs.length === 0) throw new Error("No transcribed documents available.");
     const fullRawText = docs.map((d) => d.ocr_text ?? "").join("\n\n");
@@ -638,6 +650,11 @@ export const recodeFromChat = createServerFn({ method: "POST" })
       .join("\n\n")
       .slice(0, 200_000);
     const extracted = stampDocumentedMdm(extRes.data?.[0]?.data ?? null, fullRawText);
+    const payerResolution = resolvePayerContext({
+      casePayer: (caseRes.data?.payer as string | null) ?? null,
+      extracted,
+    });
+    const casePayer = payerResolution.payer_name;
     const currentReport = repRes.data?.[0]?.report ?? null;
     const chatTranscript = (chatRes.data ?? [])
       .map((m) => `[${m.role.toUpperCase()}]: ${m.content}`)
@@ -661,7 +678,7 @@ export const recodeFromChat = createServerFn({ method: "POST" })
           role: "user",
           content: `You are updating an existing coding report using coder feedback from the case chat. Apply the coder's corrections/instructions where they are clinically valid, and re-verify against the record. Return the FINAL updated coding report JSON only.
 
-CASE PAYER: ${casePayer ?? "not specified — infer the payer from the record's insurance data and state which ruleset you applied"}
+CASE PAYER: ${casePayer ?? "unknown — payer not specified in case or record; do NOT assume General"}
 TODAY'S DATE: ${new Date().toISOString().slice(0, 10)}${explicitRecodeEmHint}
 
 CHAT TRANSCRIPT (coder ↔ assistant):
@@ -703,7 +720,8 @@ ${aiText.slice(0, 120_000)}`,
     const emFix = autoCorrectEm(
       fix.report as never,
       extracted,
-      /medicare/i.test(casePayer ?? ""),
+      payerResolution.payer_class === "MEDICARE_FFS" ||
+        payerResolution.payer_class === "MEDICARE_ADVANTAGE",
       fullText,
     );
     const fc = await finalChecksWithCoverage(
@@ -742,12 +760,18 @@ ${aiText.slice(0, 120_000)}`,
     let storedReport = {
       ...finalizeReport(finalReport as never, validation, rcm_summary.review, fullText),
       rcm_summary,
+      payer_context: payerResolution,
     } as Record<string, unknown>;
+    const facilityState =
+      (extracted as { encounter?: { facility_state?: string | null } } | null)?.encounter
+        ?.facility_state ?? null;
     const turso = await getTurso().catch(() => null);
     if (turso) {
       storedReport = await runFinalClaimGate(turso, fullText, storedReport, {
         dosList: dosTrue ? [dosTrue] : [],
         payer: casePayer,
+        state: facilityState,
+        extracted,
       });
       const gateScores = (
         storedReport["validation_result"] as

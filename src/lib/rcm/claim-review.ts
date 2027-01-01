@@ -1,6 +1,6 @@
 // Pure, deterministic claim-level review that runs AFTER the AI report exists.
 import { scanMissedCharges, type Billed } from "./missed-charges";
-import { computeReportEm } from "./rcm-checks";
+import { computeReportEm, sanitizeMdmInputs } from "./rcm-checks";
 import type { PhysicianQuery } from "./physician-query";
 
 type Rec = Record<string, unknown>;
@@ -572,6 +572,40 @@ export function scanDocQuality(recordText: string, dxCodes: string[]): Q[] {
       });
   }
 
+  if (
+    dxCodes.some((c) => /^M23\.2\d*$/i.test(c)) &&
+    !/\b(old\s+tear|chronic\s+(?:menisc\w*\s+)?tear|degenerative\s+(?:menisc\w*\s+)?tear|derangement)\b/i.test(
+      recordText,
+    )
+  ) {
+    const meniscusLine = lines.find((x) => /menisc/i.test(x)) ?? "";
+    add({
+      topic: "Meniscal tear acuity/etiology clarification",
+      question:
+        "The record documents a meniscal tear without explicitly stating whether it is a current traumatic tear (S83.23-) or an old/degenerative tear (M23.2-). Please clarify the clinical characterization.",
+      options: [
+        "Current traumatic meniscal tear (active treatment)",
+        "Old or degenerative meniscal tear",
+        "Unable to determine",
+      ],
+      evidence: meniscusLine,
+    });
+  }
+
+  if (
+    /\bhospital\s+outpatient(?:\s+department)?\b/i.test(recordText) &&
+    !/\b(on[- ]campus|off[- ]campus)\b/i.test(recordText)
+  ) {
+    const hospLine = lines.find((x) => /hospital\s+outpatient/i.test(x)) ?? "";
+    add({
+      topic: "Hospital outpatient campus status (POS 19 vs POS 22)",
+      question:
+        "The note states hospital outpatient department but does not specify on-campus (POS 22) vs off-campus (POS 19). Please confirm the service location.",
+      options: ["On-campus hospital outpatient (POS 22)", "Off-campus hospital outpatient (POS 19)"],
+      evidence: hospLine,
+    });
+  }
+
   for (const l of lines) {
     if (/(\.{3}|…)/.test(l) && !/\b(etc|e\.g)\.{3}/i.test(l) && l.length < 400) {
       add({
@@ -749,6 +783,18 @@ export function reviewClaim(a: ReviewInput): ClaimReview {
   const lines = claimLines(a.report);
   const billed: Billed[] = lines.map((l) => ({ code: l.code, modifiers: l.modifiers }));
   const emHold = emHoldEvaluation(a);
+  const rawMdm =
+    isRec(a.extracted) && isRec(a.extracted["mdm_inputs"])
+      ? (a.extracted["mdm_inputs"] as Parameters<typeof sanitizeMdmInputs>[0])
+      : null;
+  const mdmWarnings: ReviewFinding[] = a.recordText
+    ? sanitizeMdmInputs(rawMdm, a.recordText).warnings.map((w) => ({
+        severity: w.severity,
+        area: "em_level",
+        message: w.message,
+        ...(w.suggestion ? { suggestion: w.suggestion } : {}),
+      }))
+    : [];
 
   const findings: ReviewFinding[] = [
     ...checkPointers(a.report),
@@ -756,6 +802,7 @@ export function reviewClaim(a: ReviewInput): ClaimReview {
     ...verifyEvidenceQuotes(a.report, a.recordText),
     ...checkStaleReasoningCodes(a.report),
     ...(emHold ? [emHold.finding] : []),
+    ...mdmWarnings,
     ...checkG2211(a.report, a.payer, a.recordText, a.extracted),
     ...checkClia(a.report, a.recordText),
     ...checkEcg(a.report, a.recordText),

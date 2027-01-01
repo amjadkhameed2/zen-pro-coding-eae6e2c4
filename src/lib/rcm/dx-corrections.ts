@@ -93,6 +93,63 @@ export function correctAnticoagulantCoagulopathy(dx: DxLike[], recordText: strin
   return out;
 }
 
+/**
+ * Diabetic polyneuropathy / peripheral neuropathy must map to E1x.42 (not unspecified E1x.40).
+ */
+export function correctDiabeticPolyneuropathy(dx: DxLike[], recordText = ""): DxCorrection[] {
+  const out: DxCorrection[] = [];
+  dx.forEach((d, index) => {
+    const code = str(d.icd10_cm).toUpperCase();
+    const m = /^(E(?:08|09|10|11|13))\.40$/.exec(code);
+    if (!m) return;
+    const own = `${str(d.evidence_quote)} ${str(d.reasoning)} ${recordText}`;
+    if (!/\b(polyneuropath\w*|peripheral\s+neuropath\w*|diabetic\s+polyneuropath\w*)\b/i.test(own)) {
+      return;
+    }
+    const to = `${m[1]}.42`;
+    out.push({
+      index,
+      from: code,
+      to,
+      reason: `Documented diabetic polyneuropathy/peripheral neuropathy requires specific combination code ${to} instead of unspecified ${code}.`,
+      rule_ref: "ICD-10-CM Tabular E11.42 / Diabetic Polyneuropathy Specificity Rule",
+    });
+  });
+  return out;
+}
+
+/**
+ * R53.82 (Chronic fatigue, unspecified) must not be selected when the assessment documents "fatigue, unspecified"
+ * without an explicit diagnosis of chronic fatigue / ME/CFS. Evaluate R53.83 (Other fatigue) instead.
+ */
+export function correctFatigueSpecificity(dx: DxLike[], recordText = ""): DxCorrection[] {
+  const out: DxCorrection[] = [];
+  const fullText = recordText;
+  const hasExplicitChronicFatigue =
+    /\b(chronic\s+fatigue(?:\s+syndrome)?|myalgic\s+encephalomyelitis|\bME\/CFS\b|\bCFS\b)\b/i.test(
+      fullText,
+    );
+  dx.forEach((d, index) => {
+    const code = str(d.icd10_cm).toUpperCase();
+    if (code !== "R53.82") return;
+    const own = `${str(d.evidence_quote)} ${str(d.reasoning)}`;
+    const ownHasChronicFatigue =
+      /\b(chronic\s+fatigue(?:\s+syndrome)?|myalgic\s+encephalomyelitis|\bME\/CFS\b|\bCFS\b)\b/i.test(
+        own,
+      );
+    if (hasExplicitChronicFatigue || ownHasChronicFatigue) return;
+    out.push({
+      index,
+      from: code,
+      to: "R53.83",
+      reason:
+        'Clinical documentation states fatigue (e.g., "fatigue, unspecified") without an explicit chronic fatigue diagnosis; R53.83 (Other fatigue) replaces R53.82.',
+      rule_ref: "ICD-10-CM Tabular R53.82 vs R53.83 (Do not infer chronic fatigue from duration)",
+    });
+  });
+  return out;
+}
+
 /** Recover a quote the model emitted under a mangled key such as `evidence_quot` or `evidenceQuote`. */
 export function repairEvidenceKey(obj: Record<string, unknown>): boolean {
   if (typeof obj["evidence_quote"] === "string" && obj["evidence_quote"].trim()) return false;

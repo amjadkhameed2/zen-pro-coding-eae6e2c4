@@ -133,6 +133,66 @@ export function inferEmCategoryFromText(
   return fallbackCode ? categoryOfCode(fallbackCode) : null;
 }
 
+const EXACERBATION_EVIDENCE_RE =
+  /\b(exacerbat\w*|flare[- ]?up|acute\s+worsening|decompensat\w*)\b/i;
+const UNCERTAIN_PROGNOSIS_RE =
+  /\b(uncertain\s+prognosis|prognosis\s+(?:is\s+)?uncertain|differential\s+diagnosis\s+includes\s+(?:malignancy|cancer|sepsis)|high\s+risk\s+of\s+morbidity)\b/i;
+const ACTIVE_RX_MANAGEMENT_RE =
+  /\b(?:(?:start(?:ed|ing)?|initiat\w*|prescrib\w*|increas\w*|decreas\w*|titrat\w*|adjust\w*|chang\w*|switch\w*|discontinu\w*|stop(?:ped|ping)?|hold(?:ing)?|taper\w*)\s+(?:the\s+)?(?:dose|dosage|med(?:ication)?s?|rx|prescription|insulin|metformin|statin|drug|therapy|[a-z]+\s+\d+\s*(?:mg|mcg|units?|ml))|(?:dose|dosage|med(?:ication)?s?|rx|prescription)\s+(?:was\s+)?(?:start(?:ed)?|initiat\w*|increas\w*|decreas\w*|titrat\w*|adjust\w*|chang\w*|switch\w*|discontinu\w*|stopped|held|taper\w*)|new\s+rx|sent\s+(?:rx|prescription))\b/i;
+
+export function sanitizeMdmInputs(
+  mdm: MdmInputs | null,
+  recordText: string,
+): { mdm: MdmInputs | null; warnings: RcmFinding[] } {
+  if (!mdm || !recordText.trim()) return { mdm, warnings: [] };
+  const warnings: RcmFinding[] = [];
+  const norm = recordText.toLowerCase().replace(/\s+/g, " ");
+
+  const problems = Array.isArray(mdm.problems)
+    ? mdm.problems.map((p) => {
+        if (
+          (p.type === "chronic_exacerbation" || p.type === "chronic_severe_exacerbation") &&
+          !EXACERBATION_EVIDENCE_RE.test(norm)
+        ) {
+          warnings.push({
+            severity: "warning",
+            area: "em_level",
+            message: `MDM problem "${p.label || p.type}" was tagged as chronic exacerbation, but the record does not document an exacerbation/flare.`,
+            suggestion: "Use stable chronic or documented problem status only; do not invent an exacerbation.",
+          });
+          return { ...p, type: "stable_chronic" as const };
+        }
+        if (
+          p.type === "undiagnosed_new_uncertain_prognosis" &&
+          !UNCERTAIN_PROGNOSIS_RE.test(norm)
+        ) {
+          warnings.push({
+            severity: "warning",
+            area: "em_level",
+            message: `MDM problem "${p.label || p.type}" was tagged as undiagnosed new problem with uncertain prognosis, which is not supported by the record.`,
+            suggestion: "Classify the symptom/problem strictly from documented severity.",
+          });
+          return { ...p, type: "acute_uncomplicated" as const };
+        }
+        return p;
+      })
+    : [];
+
+  const risk = mdm.risk ? { ...mdm.risk } : {};
+  if (risk.prescription_drug_management && !ACTIVE_RX_MANAGEMENT_RE.test(norm)) {
+    risk.prescription_drug_management = false;
+    warnings.push({
+      severity: "warning",
+      area: "em_level",
+      message:
+        "Prescription drug management risk was flagged without a documented prescription management decision (start, stop, or dose adjustment).",
+      suggestion: "Confirm active medication management decision rather than passive medication listing.",
+    });
+  }
+
+  return { mdm: { ...mdm, problems, risk }, warnings };
+}
+
 /** Deterministic E/M level for a finished report (honors explicit documented MDM complexity on first pass). */
 export function computeReportEm(
   report: Rec,
@@ -147,10 +207,11 @@ export function computeReportEm(
   lineIndex: number;
 } | null {
   const procs = (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec);
-  const mdm =
+  const rawMdm =
     isRec(extracted) && isRec(extracted["mdm_inputs"])
       ? (extracted["mdm_inputs"] as MdmInputs)
       : null;
+  const mdm = recordText ? sanitizeMdmInputs(rawMdm, recordText).mdm : rawMdm;
   const lineIndex = procs.findIndex((p) => categoryOfCode(s(p["cpt"] || p["hcpcs"]).toUpperCase()));
   if (lineIndex < 0) return null;
 
@@ -279,10 +340,13 @@ export function runRcmRules(args: {
   // 3. E/M level audit from structured MDM inputs + explicit documented MDM level
   let em: EmResult | null = null;
   let emAudit: ReturnType<typeof auditReportedEm> | null = null;
-  const mdm =
+  const rawMdm =
     isRec(args.extracted) && isRec(args.extracted["mdm_inputs"])
       ? (args.extracted["mdm_inputs"] as MdmInputs)
       : null;
+  const sanitizedMdm = args.recordText ? sanitizeMdmInputs(rawMdm, args.recordText) : { mdm: rawMdm, warnings: [] };
+  const mdm = sanitizedMdm.mdm;
+  for (const w of sanitizedMdm.warnings) findings.push(w);
   const reportedEm = lines.find((l) => categoryOfCode(l.code));
   const explicitKeyword = args.recordText ? extractExplicitMdmKeyword(args.recordText) : null;
   const effectiveDocLevel = explicitKeyword ?? mdm?.documented_level ?? null;

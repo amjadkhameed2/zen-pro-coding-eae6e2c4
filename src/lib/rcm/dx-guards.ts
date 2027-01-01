@@ -126,6 +126,38 @@ export function checkDxGuards(dx: Dx[], opts: DxGuardOptions = {}): DxGuardFindi
           "Hypoglycemia described as a past episode. Code it only if it was addressed or managed at this encounter.",
         suggestion: "Physician query: was the hypoglycemia evaluated or treated at this visit?",
       });
+
+    // Fatigue specificity: R53.82 (chronic fatigue) requires explicit chronic fatigue / ME/CFS diagnosis
+    if (
+      c === "R53.82" &&
+      !/\b(chronic\s+fatigue(?:\s+syndrome)?|myalgic\s+encephalomyelitis|\bME\/CFS\b|\bCFS\b)\b/i.test(
+        `${opts.recordText ?? ""}\n${t}`,
+      )
+    ) {
+      out.push({
+        severity: "error",
+        code: c,
+        message:
+          'R53.82 (Chronic fatigue, unspecified) is not supported when the note only documents "fatigue, unspecified" or symptom duration.',
+        suggestion: "Use R53.83 (Other fatigue) unless chronic fatigue syndrome is explicitly diagnosed.",
+      });
+    }
+
+    // Meniscal tear: M23.2x (derangement due to old tear) must not be inferred solely from elapsed time
+    if (
+      /^M23\.2\d*$/.test(c) &&
+      !/\b(old\s+tear|chronic\s+(?:menisc\w*\s+)?tear|degenerative\s+(?:menisc\w*\s+)?tear|derangement)\b/i.test(
+        `${opts.recordText ?? ""}\n${t}`,
+      )
+    ) {
+      out.push({
+        severity: "warning",
+        code: c,
+        message: `${c} assumes an old/degenerative meniscal tear or derangement, which is not explicitly stated in the clinical record.`,
+        suggestion:
+          "Query the provider to clarify traumatic/acute tear (evaluate S83.23- with 7th character) versus old/degenerative meniscal tear (M23.2x).",
+      });
+    }
   }
   // Diabetes documented as hyperglycemic / uncontrolled with hyperglycemia but no ".65" code
   const dm = codes.find((c) => /^E1[013]\./.test(c));

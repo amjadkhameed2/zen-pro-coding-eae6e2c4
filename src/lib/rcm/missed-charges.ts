@@ -296,5 +296,91 @@ export function scanMissedCharges(text: string, billed: Billed[]): MissedChargeF
       "Add 36415 if the draw was done by the practice (not billed by an outside lab).",
     );
 
+  // Laboratory order & specimen collection inventory (CBC, CMP, BMP, TSH, HbA1c, Lipid panel).
+  // "Ordered and collected today" creates a review warning (auto: false) to confirm performing/billing entity;
+  // ordered-only or explicitly sent-out labs are not flagged.
+  const SENT_OUT_LAB =
+    /\b(outside\s+lab|send\s*out|sent\s*out|sent\s+to\s+(?:quest|labcorp|reference\s+lab)|billed\s+by\s+(?:outside|reference)\s+lab|to\s+be\s+(?:drawn|done)\s+at\s+outside)\b/i;
+  const COLLECTED_OR_IN_OFFICE_LAB =
+    /\b(collected(?:\s+today)?|specimen\s+collected|blood\s+drawn|drawn\s+today|performed\s+(?:in[- ]office|today)|in[- ]office|resulted\s+(?:in[- ]office|today))\b/i;
+
+  const labSpecs: Array<{
+    name: string;
+    re: RegExp;
+    codes: string[];
+    displayCode: string;
+    suggestion: string;
+  }> = [
+    {
+      name: "CBC",
+      re: /\b(cbc|complete\s+blood\s+count)\b/i,
+      codes: ["85025", "85027"],
+      displayCode: "85025/85027",
+      suggestion:
+        "Confirm whether the practice performed/bills the CBC or sent it to an outside lab, and confirm test method (85025 with automated differential vs 85027 without differential). Do not guess from 'CBC' alone.",
+    },
+    {
+      name: "Comprehensive Metabolic Panel (CMP)",
+      re: /\b(cmp|comprehensive\s+metabolic\s+panel)\b/i,
+      codes: ["80053"],
+      displayCode: "80053",
+      suggestion:
+        "Add 80053 only if performed and billed by this reporting entity; do not bill if sent to an outside lab.",
+    },
+    {
+      name: "Basic Metabolic Panel (BMP)",
+      re: /\b(bmp|basic\s+metabolic\s+panel)\b/i,
+      codes: ["80048"],
+      displayCode: "80048",
+      suggestion:
+        "Add 80048 only if performed and billed by this reporting entity; do not bill if sent to an outside lab.",
+    },
+    {
+      name: "TSH",
+      re: /\b(tsh|thyroid[- ]stimulating\s+hormone)\b/i,
+      codes: ["84443"],
+      displayCode: "84443",
+      suggestion:
+        "Add 84443 only if performed and billed by this reporting entity; do not bill if sent to an outside lab.",
+    },
+    {
+      name: "HbA1c",
+      re: /\b(hemoglobin\s+a1c|hba1c|a1c)\b/i,
+      codes: ["83036", "83037"],
+      displayCode: "83036",
+      suggestion:
+        "Add 83036 only if performed and billed by this reporting entity (append -QW only if CLIA-waived status is confirmed); do not bill if sent to an outside lab.",
+    },
+    {
+      name: "Lipid panel",
+      re: /\b(lipid\s+panel|fasting\s+lipids)\b/i,
+      codes: ["80061"],
+      displayCode: "80061",
+      suggestion:
+        "Add 80061 only if performed and billed by this reporting entity; do not bill if sent to an outside lab.",
+    },
+  ];
+
+  for (const lab of labSpecs) {
+    if (has(...lab.codes)) continue;
+    // Skip if already flagged by POC A1c check above
+    if (lab.name === "HbA1c" && out.some((f) => f.code === "83036")) continue;
+    const labLine = find(
+      lines,
+      lab.re,
+      COLLECTED_OR_IN_OFFICE_LAB,
+      (l) => !SENT_OUT_LAB.test(l) && !HISTORY_OR_HOME.test(l),
+    );
+    if (labLine) {
+      push(
+        lab.displayCode,
+        `${lab.name} was ordered/collected`,
+        labLine,
+        lab.suggestion,
+        { auto: false },
+      );
+    }
+  }
+
   return out;
 }

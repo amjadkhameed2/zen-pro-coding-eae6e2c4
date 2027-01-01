@@ -59,7 +59,7 @@ export type ValidationResult = {
 };
 
 export type BillableClaim = {
-  claim_form: "CMS-1500" | "UB-04";
+  claim_form: "CMS-1500" | "UB-04" | null;
   payer: string | null;
   primary_diagnosis_index_zero_based: number;
   diagnoses: BillableDiagnosis[];
@@ -75,7 +75,7 @@ export function buildCanonicalBillableClaim(args: {
   blockingIssues: string[];
   unverifiedCount: number;
   payer?: string | null;
-  claimForm?: "CMS-1500" | "UB-04";
+  claimForm?: "CMS-1500" | "UB-04" | null;
   sourceNote?: string;
 }): BillableClaim {
   const { report, blockingIssues, unverifiedCount } = args;
@@ -165,7 +165,7 @@ export function buildCanonicalBillableClaim(args: {
       units: Number(isRec(p["units"]) ? (p["units"] as Rec)["value"] : p["units"]) || 1,
       dx_pointers_zero_based: cleanZeroPtrs,
       dx_pointers_one_based: onePtrs,
-      place_of_service: s(p["place_of_service"]) || "11",
+      place_of_service: s(p["place_of_service"]) || (args.sourceNote ? "" : "11"),
       reasoning: s(p["reasoning"]),
       evidence_quote: s(p["evidence_quote"]),
       evidence_verified: p["evidence_verified"] !== false,
@@ -344,7 +344,25 @@ export function buildCanonicalBillableClaim(args: {
     }
   }
 
-  const allBlockers = [...new Set([...blockingIssues, ...invariantViolations])];
+  const scrubbingChecks =
+    isRec(report["scrubbing"]) && Array.isArray((report["scrubbing"] as Rec)["checks"])
+      ? ((report["scrubbing"] as Rec)["checks"] as unknown[]).filter(isRec)
+      : [];
+  const notCheckedIssues = scrubbingChecks
+    .filter((c) => s(c["status"]).toUpperCase() === "NOT_CHECKED")
+    .map((c) => `${s(c["check"])}: ${s(c["detail"])}`);
+  const failedScrubbingIssues = scrubbingChecks
+    .filter((c) => ["FAIL", "ERROR"].includes(s(c["status"]).toUpperCase()))
+    .map((c) => `${s(c["check"])}: ${s(c["detail"])}`);
+
+  const allBlockers = [
+    ...new Set([
+      ...blockingIssues,
+      ...invariantViolations,
+      ...failedScrubbingIssues,
+      ...notCheckedIssues,
+    ]),
+  ];
   const isReady = allBlockers.length === 0 && procedures.length > 0 && diagnoses.length > 0;
 
   // Fix (D): Unified, transparent scoring so clean_claim and coding_accuracy reflect the exact same issue set
@@ -379,15 +397,21 @@ export function buildCanonicalBillableClaim(args: {
         `-${openQueriesCount * 8} pts: ${openQueriesCount} open physician quer${openQueriesCount === 1 ? "y" : "ies"}.`,
       );
     }
+    if (notCheckedIssues.length > 0) {
+      scoreNotes.push(
+        `-${notCheckedIssues.length * 5} pts: ${notCheckedIssues.length} mandatory check(s) not verified (NOT_CHECKED).`,
+      );
+    }
   }
 
   const issueDeduction =
     unverifiedCount * 15 +
     blockingIssues.length * 10 +
     invariantViolations.length * 10 +
-    openQueriesCount * 8;
+    openQueriesCount * 8 +
+    notCheckedIssues.length * 5;
 
-  const cleanClaimScore = isReady ? 100 : Math.max(40, 100 - issueDeduction);
+  const cleanClaimScore = isReady ? 100 : Math.min(95, Math.max(40, 100 - issueDeduction));
   const codingAccuracy = isReady
     ? 100
     : Math.max(40, 100 - (blockingIssues.length + invariantViolations.length) * 10);
@@ -426,7 +450,7 @@ export function buildCanonicalBillableClaim(args: {
   };
 
   return {
-    claim_form: args.claimForm ?? "CMS-1500",
+    claim_form: args.claimForm === undefined ? "CMS-1500" : args.claimForm,
     payer: args.payer ?? null,
     primary_diagnosis_index_zero_based: primaryZero,
     diagnoses,

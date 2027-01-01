@@ -11,9 +11,17 @@ import { locateEvidence } from "../clean-claim-score";
 import { resolveEcgComponent } from "../component-billing";
 import {
   correctAnticoagulantCoagulopathy,
+  correctDiabeticPolyneuropathy,
   correctDiabetesHypoglycemia,
+  correctFatigueSpecificity,
   repairEvidenceKey,
 } from "../dx-corrections";
+import {
+  resolveBillingContext,
+  resolvePayerContext,
+  type BillingContextResolution,
+  type PayerResolution,
+} from "../payer";
 type Rec = Record<string, unknown>;
 
 const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.isArray(v);
@@ -196,6 +204,10 @@ function buildComprehensiveScrubbingChecklist(args: {
   payer: string | null;
   sourceNote: string;
   existingChecks: Rec[];
+  payerResolution?: PayerResolution;
+  billingContext?: BillingContextResolution;
+  medicalNecessityVerified?: boolean;
+  dosList?: string[];
 }): Rec[] {
   const {
     diagnoses,
@@ -206,6 +218,10 @@ function buildComprehensiveScrubbingChecklist(args: {
     payer,
     sourceNote,
     existingChecks,
+    payerResolution,
+    billingContext,
+    medicalNecessityVerified,
+    dosList,
   } = args;
   const norm = normalizeText(sourceNote);
   const allCodes = procedures.map((p) => s(p.cpt || p.hcpcs).toUpperCase()).filter(Boolean);
@@ -215,6 +231,9 @@ function buildComprehensiveScrubbingChecklist(args: {
     ),
   );
   const isMedicare = /medicare/i.test(payer ?? "");
+  const isMedicareFfs =
+    payerResolution?.payer_class === "MEDICARE_FFS" ||
+    (isMedicare && !/advantage|part\s*c|replacement|\bma\b|\bhmo\b/i.test(payer ?? ""));
   const hasTelehealth =
     procedures.some((p) => ["02", "10"].includes(s(p.place_of_service))) ||
     allMods.some((m) => ["95", "93", "GT"].includes(m));
@@ -244,8 +263,9 @@ function buildComprehensiveScrubbingChecklist(args: {
     return matches.some((m) => m !== emitted && !allCodes.includes(m));
   });
 
+  // Do NOT treat bare provider credentials (MD, DO, NP, PA-C) as signature/attestation evidence
   const hasSignature =
-    /\b(electronically\s+signed|signed\s+by|provider\s+signature|attestation|\bmd\b|\bdo\b|\bnp\b|\bpa-c\b)/i.test(
+    /\b(electronically\s+signed|signed\s+by|provider\s+signature|digital\s+signature|attestation|authenticated\s+by)\b/i.test(
       sourceNote,
     );
   const hasAuthMention = /\b(prior\s+auth(?:orization)?|pre-?cert(?:ification)?|auth\s*#)\b/i.test(
@@ -339,20 +359,46 @@ function buildComprehensiveScrubbingChecklist(args: {
     {
       check: "Medicare LCD / NCD Medical Necessity",
       category: "Medical Necessity",
-      status: !isMedicare ? "N/A" : lcdIssue ? "FAIL" : "PASS",
+      status: !isMedicare
+        ? "N/A"
+        : lcdIssue
+          ? "FAIL"
+          : medicalNecessityVerified === false
+            ? "NOT_CHECKED"
+            : "PASS",
       detail: !isMedicare
-        ? `N/A — Non-Medicare payer (${payer || "General/Commercial"}); Medicare LCD/NCD policies do not apply.`
+        ? `N/A — Non-Medicare payer (${payer || "Unknown"}); Medicare LCD/NCD policies do not apply.`
         : (lcdIssue ??
-          "Pointed ICD-10 diagnoses satisfy active Medicare LCD/NCD coverage articles."),
-      fix: lcdIssue ? "Link a covered ICD-10 diagnosis supported by the medical record." : "None",
+          (medicalNecessityVerified === false
+            ? "NOT_CHECKED: Medicare LCD/NCD coverage database was not verified for this encounter."
+            : "Pointed ICD-10 diagnoses satisfy active Medicare LCD/NCD coverage articles.")),
+      fix: lcdIssue
+        ? "Link a covered ICD-10 diagnosis supported by the medical record."
+        : isMedicare && medicalNecessityVerified === false
+          ? "Verify active CMS LCD/NCD coverage articles for DOS and MAC/state."
+          : "None",
     },
     {
       check: "Medical Necessity Statement & Documentation",
       category: "Medical Necessity",
-      status: diagnoses.length > 0 && procedures.length > 0 ? "PASS" : "FAIL",
-      detail:
-        "Clinical assessment, plan, and linked ICD-10 diagnoses establish medical necessity for billed services.",
-      fix: "None",
+      status:
+        diagnoses.length === 0 || procedures.length === 0 || lcdIssue
+          ? "FAIL"
+          : medicalNecessityVerified === false
+            ? "NOT_CHECKED"
+            : "PASS",
+      detail: lcdIssue
+        ? `Medical necessity failed: ${lcdIssue}`
+        : diagnoses.length === 0 || procedures.length === 0
+          ? "Missing diagnosis or procedure lines."
+          : medicalNecessityVerified === false
+            ? "PAYER_POLICY_NOT_VERIFIED: Diagnoses and procedures are linked, but payer-specific medical necessity policy was not verified."
+            : "Clinical assessment, plan, and linked ICD-10 diagnoses establish medical necessity for billed services.",
+      fix: lcdIssue
+        ? "Resolve LCD/NCD medical necessity mismatch before billing."
+        : medicalNecessityVerified === false
+          ? "Verify medical necessity against the active payer policy."
+          : "None",
     },
     {
       check: "Modifier Accuracy (25, 50, 51, 57, 59, RT/LT)",
@@ -404,28 +450,80 @@ function buildComprehensiveScrubbingChecklist(args: {
     {
       check: "Timely Filing Window Compliance",
       category: "Payer Rules",
-      status: "PASS",
-      detail: isMedicare
-        ? "Claim within Medicare 12-month timely filing window from Date of Service."
-        : `Claim within standard payer (${payer || "Commercial"}) timely filing window from Date of Service.`,
-      fix: "None",
+      status:
+        isMedicareFfs && Array.isArray(dosList) && dosList.length > 0 ? "PASS" : "NOT_CHECKED",
+      detail:
+        isMedicareFfs && Array.isArray(dosList) && dosList.length > 0
+          ? "Medicare FFS 12-month timely filing window checked against Date of Service."
+          : "TIMELY_FILING_NOT_VERIFIED: No confirmed payer-specific timely filing limit or Date of Service verified.",
+      fix:
+        isMedicareFfs && Array.isArray(dosList) && dosList.length > 0
+          ? "None"
+          : "Confirm exact payer timely filing limit against Date of Service.",
     },
     {
       check: "Prior Authorization / Pre-Certification Check",
       category: "Payer Rules",
-      status: hasAuthMention ? "PASS" : "N/A",
+      status: hasAuthMention ? "PASS" : "NOT_CHECKED",
       detail: hasAuthMention
         ? "Prior authorization reference verified in clinical record."
-        : "N/A — Routine outpatient/E&M services billed; no prior authorization required.",
-      fix: "None",
+        : "AUTHORIZATION_NOT_VERIFIED: No prior authorization evidence in record and payer plan policy was not verified.",
+      fix: hasAuthMention
+        ? "None"
+        : "Verify prior authorization requirements against the patient's active payer/plan policy.",
     },
     {
-      check: "Required CMS-1500 Claim Fields (DOS, POS, Units, Dx)",
-      category: "Claim Integrity",
-      status: "PASS",
+      check: "Payer Policy & Plan Verification",
+      category: "Payer Rules",
+      status: isMedicareFfs && medicalNecessityVerified !== false ? "PASS" : "NOT_CHECKED",
       detail:
-        "Date of Service, Place of Service, Units, ICD-10 diagnoses, and CPT/HCPCS lines are complete.",
-      fix: "None",
+        isMedicareFfs && medicalNecessityVerified !== false
+          ? `Original Medicare (${payer || "Medicare FFS"}) ruleset verified against CMS reference tables.`
+          : payerResolution?.payer_class === "MEDICARE_ADVANTAGE"
+            ? `PAYER_POLICY_NOT_VERIFIED: Medicare Advantage plan (${payer}) requires plan-specific coverage/auth verification beyond Original Medicare LCDs.`
+            : payerResolution?.payer_class === "COMMERCIAL"
+              ? `PAYER_POLICY_NOT_VERIFIED: Commercial plan (${payer}) policy and medical necessity rules are not verified.`
+              : "PAYER_POLICY_NOT_VERIFIED: Payer identity is unknown; payer-specific rules could not be checked.",
+      fix:
+        isMedicareFfs && medicalNecessityVerified !== false
+          ? "None"
+          : "Confirm exact payer/plan and verify plan-specific coverage and authorization rules.",
+    },
+    {
+      check: "Required Claim Fields (DOS, POS, Units, Dx, Claim Form)",
+      category: "Claim Integrity",
+      status:
+        !dosList?.length ||
+        billingContext?.pos_missing ||
+        billingContext?.pos_ambiguous ||
+        !billingContext?.claim_form ||
+        payerResolution?.payer_class === "UNKNOWN"
+          ? "FAIL"
+          : "PASS",
+      detail:
+        !dosList?.length ||
+        billingContext?.pos_missing ||
+        billingContext?.pos_ambiguous ||
+        !billingContext?.claim_form ||
+        payerResolution?.payer_class === "UNKNOWN"
+          ? `INCOMPLETE_DATA: Missing or unverified required claim context (${[
+              !dosList?.length ? "DOS" : null,
+              billingContext?.pos_missing ? "POS" : null,
+              billingContext?.pos_ambiguous ? "on-campus vs off-campus POS" : null,
+              !billingContext?.claim_form ? "billing entity / claim form (CMS-1500 vs UB-04)" : null,
+              payerResolution?.payer_class === "UNKNOWN" ? "payer" : null,
+            ]
+              .filter(Boolean)
+              .join(", ")}).`
+          : `Date of Service, Place of Service (${billingContext.place_of_service}), Units, ICD-10 diagnoses, Claim Form (${billingContext.claim_form}), and Payer (${payer}) are complete.`,
+      fix:
+        !dosList?.length ||
+        billingContext?.pos_missing ||
+        billingContext?.pos_ambiguous ||
+        !billingContext?.claim_form ||
+        payerResolution?.payer_class === "UNKNOWN"
+          ? "Supply or confirm all missing claim context fields before submission."
+          : "None",
     },
     {
       check: "Provider Signature & Encounter Attestation",
@@ -594,7 +692,23 @@ async function runFinalClaimGateWithTurso(
     : [];
   report.rcm_summary.corrections = corrections;
 
-  const blockingIssues: string[] = [];
+  const extractedData = meta?.extracted ?? report.extracted_data ?? null;
+  const payerResolution = resolvePayerContext({
+    casePayer: meta?.payer ?? null,
+    extracted: extractedData,
+  });
+  const resolvedPayer = payerResolution.payer_name;
+  report.payer_context = payerResolution;
+
+  const billingContext = resolveBillingContext({
+    sourceNote,
+    extracted: extractedData,
+    claimForm: meta?.claimForm ?? null,
+    procedures,
+  });
+  report.billing_context = billingContext;
+
+  const blockingIssues: string[] = [...billingContext.issues];
 
   // 0a. The model sometimes emits a mangled key (e.g. `evidence_quot`). Recover the quote before verification
   //     so a valid diagnosis is not blocked for a formatting slip.
@@ -604,6 +718,8 @@ async function runFinalClaimGateWithTurso(
   for (const fix of [
     ...correctDiabetesHypoglycemia(diagnoses, sourceNote),
     ...correctAnticoagulantCoagulopathy(diagnoses, sourceNote),
+    ...correctDiabeticPolyneuropathy(diagnoses, sourceNote),
+    ...correctFatigueSpecificity(diagnoses, sourceNote),
   ]) {
     const row = diagnoses[fix.index];
     if (!row) continue;
@@ -1008,10 +1124,10 @@ async function runFinalClaimGateWithTurso(
     const mdm =
       normSource.includes("medical decision making: high") || normSource.includes("high complexity")
         ? "high"
-        : normSource.includes("medical decision making: low") ||
-            normSource.includes("low complexity")
-          ? "low"
-          : "moderate";
+        : normSource.includes("medical decision making: moderate") ||
+            normSource.includes("moderate complexity")
+          ? "moderate"
+          : "low";
 
     const pos = s(procedures[0]?.place_of_service);
     const isInpatient =
@@ -1371,15 +1487,33 @@ async function runFinalClaimGateWithTurso(
   if (!isRec(report.scrubbing)) {
     report.scrubbing = {};
   }
+  const mnVerified =
+    isRec(report.rcm_summary.scores) &&
+    isRec(report.rcm_summary.scores.medical_necessity) &&
+    typeof report.rcm_summary.scores.medical_necessity.verified === "boolean"
+      ? report.rcm_summary.scores.medical_necessity.verified
+      : payerResolution.payer_class === "MEDICARE_FFS";
+
+  const dosList =
+    meta?.dosList && meta.dosList.length > 0
+      ? meta.dosList
+      : Array.isArray(report.dos_covered)
+        ? (report.dos_covered as string[]).filter(Boolean)
+        : [];
+
   report.scrubbing.checks = buildComprehensiveScrubbingChecklist({
     diagnoses,
     procedures,
     corrections,
     blockingIssues,
     queries: postDbReview.queries,
-    payer: meta?.payer ?? null,
+    payer: resolvedPayer,
     sourceNote,
     existingChecks: existingScrubChecks,
+    payerResolution,
+    billingContext,
+    medicalNecessityVerified: mnVerified,
+    dosList,
   });
 
   // Build Canonical BillableClaim (auto-resolves P5 rejected overlaps & validates P1-P14)
@@ -1387,8 +1521,8 @@ async function runFinalClaimGateWithTurso(
     report,
     blockingIssues,
     unverifiedCount,
-    payer: meta?.payer ?? null,
-    claimForm: meta?.claimForm ?? "CMS-1500",
+    payer: resolvedPayer,
+    claimForm: billingContext.claim_form,
     sourceNote,
   });
 
@@ -1400,8 +1534,8 @@ async function runFinalClaimGateWithTurso(
   const finalCleanReview = reviewClaim({
     report,
     recordText: sourceNote,
-    payer: meta?.payer ?? null,
-    extracted: meta?.extracted ?? report.extracted_data ?? null,
+    payer: resolvedPayer,
+    extracted: extractedData,
   });
 
   const vr = billableClaim.validation_result;
@@ -1414,6 +1548,15 @@ async function runFinalClaimGateWithTurso(
 
   const baseRecommendation = isRec(report.final_recommendation) ? report.final_recommendation : {};
   if (vr.verdict === "FIX_REQUIRED") {
+    if (typeof report.coder_summary === "string" && report.coder_summary.trim()) {
+      const cleanedSummary = report.coder_summary
+        .replace(
+          /\b(all\s+services\s+are\s+fully\s+supported|fully\s+supported\s+and\s+ready\s+to\s+bill|ready\s+to\s+bill\s+with\s+no\s+issues)\b/gi,
+          "requires review before billing",
+        )
+        .trim();
+      report.coder_summary = `${cleanedSummary} [Claim Gate: ${vr.banner_text}]`;
+    }
     report.final_recommendation = {
       ...baseRecommendation,
       verdict: "FIX_REQUIRED",
