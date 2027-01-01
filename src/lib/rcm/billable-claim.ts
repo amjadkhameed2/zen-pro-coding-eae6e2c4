@@ -76,11 +76,14 @@ export function buildCanonicalBillableClaim(args: {
   unverifiedCount: number;
   payer?: string | null;
   claimForm?: "CMS-1500" | "UB-04" | null;
+  inpatientFacility?: boolean;
   sourceNote?: string;
 }): BillableClaim {
   const { report, blockingIssues, unverifiedCount } = args;
   const rawDx = (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec);
-  const rawProcs = (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec);
+  const rawProcs = args.inpatientFacility
+    ? []
+    : (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec);
   const rawRejected = (
     Array.isArray(report["rejected_codes"]) ? report["rejected_codes"] : []
   ).filter(isRec);
@@ -308,6 +311,11 @@ export function buildCanonicalBillableClaim(args: {
 
   // P12: CPT descriptor must not be empty
   for (const line of procedures) {
+    if (!line.code) {
+      invariantViolations.push(
+        `P15: Procedure line ${line.line_number} has no CPT/HCPCS code and cannot be treated as a completed billable service.`,
+      );
+    }
     if (!line.description || line.description.length < 5) {
       invariantViolations.push(
         `P12: Procedure ${line.code} is missing an official CMS CPT descriptor.`,
@@ -355,9 +363,15 @@ export function buildCanonicalBillableClaim(args: {
     .filter((c) => ["FAIL", "ERROR"].includes(s(c["status"]).toUpperCase()))
     .map((c) => `${s(c["check"])}: ${s(c["detail"])}`);
 
+  const inpatientBlockers = args.inpatientFacility
+    ? [
+        "Inpatient facility claims require separately validated ICD-10-PCS procedure coding; this pipeline cannot establish a billable institutional claim.",
+      ]
+    : [];
+  const canonicalBlockingIssues = [...new Set([...blockingIssues, ...inpatientBlockers])];
   const allBlockers = [
     ...new Set([
-      ...blockingIssues,
+      ...canonicalBlockingIssues,
       ...invariantViolations,
       ...failedScrubbingIssues,
       ...notCheckedIssues,
@@ -446,7 +460,7 @@ export function buildCanonicalBillableClaim(args: {
     },
     invariants_passed: invariantViolations.length === 0,
     invariant_violations: invariantViolations,
-    blocking_issues: blockingIssues,
+    blocking_issues: canonicalBlockingIssues,
   };
 
   return {

@@ -236,6 +236,7 @@ export function checkDxCoverage(report: Rec): ReviewFinding[] {
 function normWs(str: string): string {
   return str
     .toLowerCase()
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
     .replace(/[\r\n]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -300,7 +301,7 @@ export function verifyEvidenceQuotes(report: Rec, recordText: string): ReviewFin
 
   for (const p of (Array.isArray(report["procedures"]) ? report["procedures"] : []).filter(isRec)) {
     const code = s(p["cpt"] || p["hcpcs"]).toUpperCase();
-    if (code) checkItem("Procedure", code, p);
+    checkItem("Procedure", code || "uncoded", p);
   }
   for (const d of (Array.isArray(report["diagnoses"]) ? report["diagnoses"] : []).filter(isRec)) {
     const code = s(d["icd10_cm"]).toUpperCase();
@@ -601,7 +602,10 @@ export function scanDocQuality(recordText: string, dxCodes: string[]): Q[] {
       topic: "Hospital outpatient campus status (POS 19 vs POS 22)",
       question:
         "The note states hospital outpatient department but does not specify on-campus (POS 22) vs off-campus (POS 19). Please confirm the service location.",
-      options: ["On-campus hospital outpatient (POS 22)", "Off-campus hospital outpatient (POS 19)"],
+      options: [
+        "On-campus hospital outpatient (POS 22)",
+        "Off-campus hospital outpatient (POS 19)",
+      ],
       evidence: hospLine,
     });
   }

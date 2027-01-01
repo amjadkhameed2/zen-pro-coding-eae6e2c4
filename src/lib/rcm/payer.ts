@@ -1,11 +1,7 @@
 // Payer normalization, source tracking, and billing context resolution.
 
 export type PayerClass =
-  | "MEDICARE_FFS"
-  | "MEDICARE_ADVANTAGE"
-  | "COMMERCIAL"
-  | "MEDICAID"
-  | "UNKNOWN";
+  "MEDICARE_FFS" | "MEDICARE_ADVANTAGE" | "COMMERCIAL" | "MEDICAID" | "UNKNOWN";
 
 export type PayerResolution = {
   payer_name: string | null;
@@ -71,6 +67,7 @@ export function resolvePayerContext(args: {
 
 export type BillingEntityType =
   | "professional"
+  | "hospital_inpatient_facility"
   | "hospital_outpatient_facility"
   | "asc_facility"
   | "other"
@@ -81,6 +78,8 @@ export type BillingContextResolution = {
   claim_form: "CMS-1500" | "UB-04" | null;
   place_of_service: string | null;
   on_campus_or_off_campus: "on_campus" | "off_campus" | null;
+  medicare_billing_part: "A" | "B" | null;
+  billing_payer_name: string | null;
   pos_ambiguous: boolean;
   pos_missing: boolean;
   issues: string[];
@@ -91,6 +90,7 @@ export function resolveBillingContext(args: {
   extracted?: unknown;
   claimForm?: "CMS-1500" | "UB-04" | null;
   procedures?: Rec[];
+  payer?: string | null;
 }): BillingContextResolution {
   const note = s(args.sourceNote);
   const norm = note.toLowerCase();
@@ -101,10 +101,8 @@ export function resolveBillingContext(args: {
   const procs = Array.isArray(args.procedures) ? args.procedures : [];
 
   const rawCampus = s(enc?.["on_campus_or_off_campus"]).toLowerCase();
-  const onCampusDoc =
-    rawCampus === "on_campus" || /\bon[- ]campus\b/i.test(norm);
-  const offCampusDoc =
-    rawCampus === "off_campus" || /\boff[- ]campus\b/i.test(norm);
+  const onCampusDoc = rawCampus === "on_campus" || /\bon[- ]campus\b/i.test(norm);
+  const offCampusDoc = rawCampus === "off_campus" || /\boff[- ]campus\b/i.test(norm);
   const campus: "on_campus" | "off_campus" | null = offCampusDoc
     ? "off_campus"
     : onCampusDoc
@@ -112,20 +110,38 @@ export function resolveBillingContext(args: {
       : null;
 
   const rawEntity = s(enc?.["billing_entity_type"]).toLowerCase();
+  const encounterType = s(enc?.["encounter_type"]);
+  const documentedInpatient =
+    /\binpatient\b|acute[- ]care hospital admission/i.test(encounterType) ||
+    /\b(?:acute[- ]care\s+)?inpatient\s+(?:hospital|facility|claim|admission|setting)\b|\bhospitalized\b|\badmitted (?:to (?:the )?hospital|as an inpatient)\b/i.test(
+      note,
+    );
   let billingEntity: BillingEntityType = "unknown";
   if (
     rawEntity === "professional" ||
+    rawEntity === "hospital_inpatient_facility" ||
     rawEntity === "hospital_outpatient_facility" ||
     rawEntity === "asc_facility" ||
     rawEntity === "other"
   ) {
     billingEntity = rawEntity;
+    if (
+      documentedInpatient &&
+      rawEntity === "hospital_outpatient_facility" &&
+      !/\boutpatient\b/i.test(encounterType)
+    ) {
+      billingEntity = "hospital_inpatient_facility";
+    }
+  } else if (documentedInpatient) {
+    billingEntity = "hospital_inpatient_facility";
   } else if (/\b(professional\s+claim|surgeon['’]?s?\s+claim|physician\s+billing)\b/i.test(norm)) {
     billingEntity = "professional";
   } else if (/\b(facility\s+claim|ub-?04|837i|hospital\s+facility\s+billing)\b/i.test(norm)) {
     billingEntity = /\basc\b|ambulatory\s+surgi/i.test(norm)
       ? "asc_facility"
-      : "hospital_outpatient_facility";
+      : /\bhospital\s+outpatient\b/i.test(norm)
+        ? "hospital_outpatient_facility"
+        : "unknown";
   }
 
   // Determine claim_form: explicit arg > extracted > unambiguous entity
@@ -136,6 +152,7 @@ export function resolveBillingContext(args: {
       : encForm === "CMS-1500" || encForm === "UB-04"
         ? (encForm as "CMS-1500" | "UB-04")
         : null;
+  if (!claimForm && /\bUB-?04\b|\b837i\b/i.test(norm)) claimForm = "UB-04";
 
   const isSurgicalOrAsc =
     /\b(ambulatory\s+surgi|\basc\b|operating\s+room|operative\s+report|arthroscop|meniscectom|anesthesia)\b/i.test(
@@ -144,7 +161,11 @@ export function resolveBillingContext(args: {
 
   if (!claimForm) {
     if (billingEntity === "professional") claimForm = "CMS-1500";
-    else if (billingEntity === "hospital_outpatient_facility" || billingEntity === "asc_facility")
+    else if (
+      billingEntity === "hospital_inpatient_facility" ||
+      billingEntity === "hospital_outpatient_facility" ||
+      billingEntity === "asc_facility"
+    )
       claimForm = "UB-04";
     else if (!isSurgicalOrAsc && !/\bhospital\s+outpatient\b/i.test(norm)) {
       // Routine office/outpatient E/M without facility ambiguity defaults to professional CMS-1500 only if POS 11 is established
@@ -158,7 +179,11 @@ export function resolveBillingContext(args: {
 
   const procPos = s(procs.find((p) => s(p["place_of_service"]))?.["place_of_service"]);
   const encPos = s(enc?.["place_of_service"]).replace(/\D/g, "");
-  const pos = procPos || encPos || null;
+  const facilityClaim =
+    billingEntity === "hospital_inpatient_facility" ||
+    billingEntity === "hospital_outpatient_facility" ||
+    billingEntity === "asc_facility";
+  const pos = facilityClaim || claimForm === "UB-04" ? null : procPos || encPos || null;
 
   const isHospOutpatient =
     /\bhospital\s+outpatient(?:\s+department)?\b|\boutpatient\s+hospital\b/i.test(norm);
@@ -167,10 +192,31 @@ export function resolveBillingContext(args: {
     (pos === "19" && !offCampusDoc);
 
   const posMissing =
-    !pos ||
-    procs.some((p) => !s(p["place_of_service"]) && !encPos);
+    !facilityClaim &&
+    claimForm !== "UB-04" &&
+    (!pos || procs.some((p) => !s(p["place_of_service"]) && !encPos));
 
   const issues: string[] = [];
+  if (billingEntity === "hospital_inpatient_facility" && claimForm === "CMS-1500") {
+    issues.push(
+      "Inpatient hospital facility billing requires an institutional UB-04 / 837I claim, not CMS-1500.",
+    );
+    claimForm = "UB-04";
+  }
+  if (
+    rawEntity === "hospital_outpatient_facility" &&
+    documentedInpatient &&
+    /\boutpatient\b/i.test(encounterType)
+  ) {
+    issues.push(
+      "Encounter data conflicts: the extracted encounter is both inpatient and outpatient.",
+    );
+  }
+  if (claimForm === "UB-04" && billingEntity === "unknown") {
+    issues.push(
+      "UB-04 institutional billing is documented, but inpatient versus outpatient facility context is not established.",
+    );
+  }
   if (posAmbiguous) {
     issues.push(
       pos === "19" && !offCampusDoc
@@ -187,11 +233,26 @@ export function resolveBillingContext(args: {
     );
   }
 
+  const medicarePart: "A" | "B" | null =
+    normalizePayerClass(args.payer) === "MEDICARE_FFS"
+      ? billingEntity === "hospital_inpatient_facility"
+        ? "A"
+        : billingEntity === "professional" ||
+            billingEntity === "hospital_outpatient_facility" ||
+            billingEntity === "asc_facility"
+          ? "B"
+          : null
+      : null;
+
   return {
     billing_entity_type: billingEntity,
     claim_form: claimForm,
     place_of_service: pos,
     on_campus_or_off_campus: campus,
+    medicare_billing_part: medicarePart,
+    billing_payer_name: medicarePart
+      ? `Medicare Part ${medicarePart} (Traditional Fee-for-Service)`
+      : s(args.payer) || null,
     pos_ambiguous: posAmbiguous,
     pos_missing: posMissing,
     issues,

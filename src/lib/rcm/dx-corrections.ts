@@ -10,6 +10,10 @@ export type DxCorrection = {
   reason: string;
   rule_ref: string;
 };
+export type DxCombinationCorrection = {
+  correction: DxCorrection;
+  removeIndexes: number[];
+};
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
@@ -103,7 +107,9 @@ export function correctDiabeticPolyneuropathy(dx: DxLike[], recordText = ""): Dx
     const m = /^(E(?:08|09|10|11|13))\.40$/.exec(code);
     if (!m) return;
     const own = `${str(d.evidence_quote)} ${str(d.reasoning)} ${recordText}`;
-    if (!/\b(polyneuropath\w*|peripheral\s+neuropath\w*|diabetic\s+polyneuropath\w*)\b/i.test(own)) {
+    if (
+      !/\b(polyneuropath\w*|peripheral\s+neuropath\w*|diabetic\s+polyneuropath\w*)\b/i.test(own)
+    ) {
       return;
     }
     const to = `${m[1]}.42`;
@@ -148,6 +154,66 @@ export function correctFatigueSpecificity(dx: DxLike[], recordText = ""): DxCorr
     });
   });
   return out;
+}
+
+/** Resolve documented paroxysmal AF when the report only selected unspecified AF. */
+export function correctAtrialFibrillationSpecificity(
+  dx: DxLike[],
+  recordText = "",
+): DxCorrection[] {
+  const out: DxCorrection[] = [];
+  dx.forEach((d, index) => {
+    if (str(d.icd10_cm).toUpperCase() !== "I48.91") return;
+    const own = `${str(d.evidence_quote)} ${str(d.reasoning)}`;
+    if (!/\bparoxysmal\s+atrial\s+fibrillation\b/i.test(`${own}\n${recordText}`)) return;
+    out.push({
+      index,
+      from: "I48.91",
+      to: "I48.0",
+      reason:
+        "The record documents paroxysmal atrial fibrillation; I48.0 is more specific than unspecified I48.91.",
+      rule_ref: "ICD-10-CM Tabular I48.0 (paroxysmal atrial fibrillation)",
+    });
+  });
+  return out;
+}
+
+/** Return the supported I13 combination correction when hypertension, heart failure, and CKD coexist. */
+export function correctHypertensionWithHeartAndCkd(
+  dx: DxLike[],
+  recordText = "",
+): DxCombinationCorrection | null {
+  const codes = dx.map((d) => str(d.icd10_cm).toUpperCase());
+  const unrelatedConditions =
+    /\b(?:hypertension|heart failure|chronic kidney disease|CKD)\b[^.\n]{0,100}\b(?:unrelated|not related to|not associated with|due to another cause)\b|\b(?:unrelated|not related to|not associated with|due to another cause)\b[^.\n]{0,100}\b(?:hypertension|heart failure|chronic kidney disease|CKD)\b/i.test(
+      recordText,
+    );
+  if (
+    !codes.some((c) => /^I1[0-3]\./.test(c)) ||
+    !codes.some((c) => /^I50\./.test(c)) ||
+    unrelatedConditions
+  ) {
+    return null;
+  }
+  const ckdCode = codes.find((c) => /^N18\./.test(c));
+  if (!ckdCode) return null;
+  const targetCode = /^N18\.(5|6)/.test(ckdCode) ? "I13.2" : "I13.0";
+  const hypertensionIndexes = codes
+    .map((code, index) => (/^I1[0-3]\./.test(code) ? index : -1))
+    .filter((index) => index >= 0);
+  const keepIndex =
+    hypertensionIndexes.find((index) => codes[index] === targetCode) ?? hypertensionIndexes[0];
+  if (keepIndex === undefined) return null;
+  return {
+    correction: {
+      index: keepIndex,
+      from: codes[keepIndex]!,
+      to: targetCode,
+      reason: `Hypertension, heart failure, and CKD are reported together; evaluate ${targetCode} with the applicable I50.- and N18.- codes.`,
+      rule_ref: "ICD-10-CM Official Guidelines I.C.9.a (hypertension with heart and CKD)",
+    },
+    removeIndexes: hypertensionIndexes.filter((index) => index !== keepIndex),
+  };
 }
 
 /** Recover a quote the model emitted under a mangled key such as `evidence_quot` or `evidenceQuote`. */

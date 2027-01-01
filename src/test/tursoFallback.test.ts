@@ -37,6 +37,17 @@ describe("Turso failure handling", () => {
       final_recommendation: { verdict: "READY_TO_BILL", missing_items: [] },
       compliance_validation: { overall: "VALIDATED", required_changes: [] },
       rcm_summary: { review: { verdict: "READY_TO_BILL", reasons: [], findings: [] } },
+      validation_result: {
+        overall_status: "READY_TO_BILL",
+        verdict: "READY_TO_BILL",
+        scores: { clean_claim: 100, coding_accuracy: 100, documentation: 100 },
+      },
+      billable_claim: {
+        validation_result: {
+          overall_status: "READY_TO_BILL",
+          verdict: "READY_TO_BILL",
+        },
+      },
     };
 
     const result = await runFinalClaimGate({ execute: state.execute }, "record", report);
@@ -46,6 +57,9 @@ describe("Turso failure handling", () => {
       "CMS reference database checks could not complete. Verify the Turso connection before billing.",
     );
     expect(result.compliance_validation.overall).toBe("FIX_REQUIRED");
+    expect(result.validation_result.verdict).toBe("FIX_REQUIRED");
+    expect(result.validation_result.scores.clean_claim).toBe(40);
+    expect(result.billable_claim.validation_result.verdict).toBe("FIX_REQUIRED");
     expect(errorSpy).toHaveBeenCalled();
     errorSpy.mockRestore();
   });

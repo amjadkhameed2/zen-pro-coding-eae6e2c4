@@ -158,7 +158,8 @@ export function sanitizeMdmInputs(
             severity: "warning",
             area: "em_level",
             message: `MDM problem "${p.label || p.type}" was tagged as chronic exacerbation, but the record does not document an exacerbation/flare.`,
-            suggestion: "Use stable chronic or documented problem status only; do not invent an exacerbation.",
+            suggestion:
+              "Use stable chronic or documented problem status only; do not invent an exacerbation.",
           });
           return { ...p, type: "stable_chronic" as const };
         }
@@ -186,7 +187,8 @@ export function sanitizeMdmInputs(
       area: "em_level",
       message:
         "Prescription drug management risk was flagged without a documented prescription management decision (start, stop, or dose adjustment).",
-      suggestion: "Confirm active medication management decision rather than passive medication listing.",
+      suggestion:
+        "Confirm active medication management decision rather than passive medication listing.",
     });
   }
 
@@ -293,9 +295,13 @@ export function runRcmRules(args: {
     });
 
   // 1b. Known high-frequency ICD-10 mistakes
-  const inpatient = procs.some((p) =>
-    /^(21|51|61)$/.test(s(p["place_of_service"]).replace(/\D/g, "")),
-  );
+  const billingContext = isRec(report["billing_context"]) ? report["billing_context"] : {};
+  const inpatient =
+    billingContext["billing_entity_type"] === "hospital_inpatient_facility" ||
+    procs.some((p) => /^21$/.test(s(p["place_of_service"]).replace(/\D/g, ""))) ||
+    /\b(?:acute[- ]care\s+)?inpatient\s+(?:hospital|facility|claim|admission|setting)\b|\bhospitalized\b|\badmitted (?:to (?:the )?hospital|as an inpatient)\b/i.test(
+      args.recordText ?? "",
+    );
   for (const g of checkDxGuards(
     dx
       .map((d) => ({
@@ -344,7 +350,9 @@ export function runRcmRules(args: {
     isRec(args.extracted) && isRec(args.extracted["mdm_inputs"])
       ? (args.extracted["mdm_inputs"] as MdmInputs)
       : null;
-  const sanitizedMdm = args.recordText ? sanitizeMdmInputs(rawMdm, args.recordText) : { mdm: rawMdm, warnings: [] };
+  const sanitizedMdm = args.recordText
+    ? sanitizeMdmInputs(rawMdm, args.recordText)
+    : { mdm: rawMdm, warnings: [] };
   const mdm = sanitizedMdm.mdm;
   for (const w of sanitizedMdm.warnings) findings.push(w);
   const reportedEm = lines.find((l) => categoryOfCode(l.code));

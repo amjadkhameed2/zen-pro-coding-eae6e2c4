@@ -90,7 +90,9 @@ export async function verifyLcdNcdMedicalNecessity(
 
   let checkedLines = 0;
   let passedLines = 0;
+  let uncheckedCodes = 0;
   const lcdFlags: string[] = [];
+  const policyReferences: string[] = [];
 
   for (const proc of procedures) {
     const code = String(proc.cpt || proc.hcpcs || "")
@@ -143,7 +145,10 @@ export async function verifyLcdNcdMedicalNecessity(
       articles = globalArtRes.rows ?? [];
     }
 
-    if (articles.length === 0) continue; // No restrictive LCD article governs this code
+    if (articles.length === 0) {
+      uncheckedCodes++;
+      continue;
+    }
 
     // Pin exact (article_id, article_version) pairs so older versions never pollute results
     const pairClauses = articles.map(() => `(article_id = ? AND article_version = ?)`).join(" OR ");
@@ -160,9 +165,17 @@ export async function verifyLcdNcdMedicalNecessity(
 
     const totalCovRows = Number(hasIcdListsRes.rows?.[0]?.n ?? 0);
     const totalNonCovRows = Number(hasNonCovListsRes.rows?.[0]?.n ?? 0);
-    if (totalCovRows === 0 && totalNonCovRows === 0) continue;
+    if (totalCovRows === 0 && totalNonCovRows === 0) {
+      uncheckedCodes++;
+      continue;
+    }
 
     checkedLines++;
+    for (const article of articles) {
+      policyReferences.push(
+        `${code}: LCD A${article.article_id} v${article.article_version} — ${article.title}`,
+      );
+    }
 
     const pointedIcds: string[] = (proc.dx_pointers || [])
       .map((ptr: number) =>
@@ -172,7 +185,12 @@ export async function verifyLcdNcdMedicalNecessity(
       )
       .filter(Boolean);
 
-    if (pointedIcds.length === 0) continue;
+    if (pointedIcds.length === 0) {
+      const message = `LCD coverage for ${code} cannot be validated because the procedure has no valid diagnosis pointers.`;
+      lcdFlags.push(message);
+      blockingIssues.push(message);
+      continue;
+    }
 
     const icdVariants = expandIcdVariants(pointedIcds);
     const icdPlaceholders = icdVariants.map(() => "?").join(", ");
@@ -223,12 +241,13 @@ export async function verifyLcdNcdMedicalNecessity(
   }
 
   // Update report flags & medical_necessity score badge
-  if (report.validation) {
-    report.validation.lcd_ncd_flags = lcdFlags;
-  }
   const isMa = /advantage|part\s*c|replacement|\bma\b|\bhmo\b/i.test(String(resolvedPayer));
+  if (!report.validation || typeof report.validation !== "object") report.validation = {};
+  report.validation.lcd_ncd_flags = lcdFlags;
+  report.validation.lcd_ncd_references = policyReferences;
   if (report.rcm_summary?.scores?.medical_necessity) {
-    report.rcm_summary.scores.medical_necessity.verified = checkedLines > 0 || !isMa;
+    report.rcm_summary.scores.medical_necessity.verified =
+      checkedLines > 0 && passedLines === checkedLines && uncheckedCodes === 0 && !isMa;
     if (checkedLines > 0) {
       report.rcm_summary.scores.medical_necessity.score = Math.round(
         (passedLines / checkedLines) * 100,
@@ -239,6 +258,6 @@ export async function verifyLcdNcdMedicalNecessity(
         ? `${passedLines}/${checkedLines} LCD-governed procedures verified against CMS Medicare Coverage Database${isMa ? " (Medicare Advantage plan-specific policy not verified)" : ""}`
         : isMa
           ? "Medicare Advantage plan-specific coverage policy not verified (no Original Medicare restrictive LCD applied)"
-          : `${procedures.length}/${procedures.length} procedures verified (no restrictive LCD ICD-10 policies apply)`;
+          : `${procedures.length} procedure(s) had no applicable verified LCD policy; coverage remains unverified`;
   }
 }

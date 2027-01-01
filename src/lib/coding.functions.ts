@@ -23,7 +23,7 @@ import {
   retrieveCodingPackageFromTurso,
 } from "./rcm/guards/turso-grounding";
 import { runFinalClaimGate } from "./rcm/guards/claim-gate.validator";
-import { resolvePayerContext } from "./rcm/payer";
+import { resolveBillingContext, resolvePayerContext } from "./rcm/payer";
 
 const MODEL = "k-exaone";
 
@@ -413,6 +413,11 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
       extracted: extractedJson,
     });
     const resolvedPayer = payerResolution.payer_name;
+    const billingContext = resolveBillingContext({
+      sourceNote: fullRawText,
+      extracted: extractedJson,
+      payer: resolvedPayer,
+    });
     const ctxParts = partsFromCase({
       payer: resolvedPayer,
       dos:
@@ -436,7 +441,7 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
         { role: "system", content: await promptFor("orchestrator", CODING_ORCHESTRATOR_PROMPT) },
         {
           role: "user",
-          content: `CASE SPECIALTY: ${caseRow?.specialty ?? "unspecified"}\nCASE PAYER: ${resolvedPayer ?? "unknown — payer not specified in case or record; do NOT assume General"}\nTODAY'S DATE: ${new Date().toISOString().slice(0, 10)}\nCODING SETTING RULE: ${/^(21|51|61)$/.test((ctxParts.pos ?? "").replace(/\D/g, "")) ? "facility/inpatient (uncertain diagnoses may be coded per Section II.H/III.C)" : "professional/outpatient (never code probable/suspected/rule-out diagnoses; code signs/symptoms instead - Section IV.H)"}${explicitEmHint}${memoryPromptHint(ctxMemory.rows)}\n\n${dbPackage.formatted_prompt_block ? dbPackage.formatted_prompt_block + "\n\n" : ""}EXTRACTED CLINICAL DATA (JSON, de-identified):\n${JSON.stringify(extractedDeid, null, 2)}\n\nORIGINAL RECORD TEXT (de-identified, for evidence quotes):\n${aiText.slice(0, 200_000)}`,
+          content: `CASE SPECIALTY: ${caseRow?.specialty ?? "unspecified"}\nCASE PAYER: ${resolvedPayer ?? "unknown — payer not specified in case or record; do NOT assume General"}\nMEDICARE BILLING PART: ${billingContext.medicare_billing_part ? `Part ${billingContext.medicare_billing_part}` : "not established"}\nBILLING CONTEXT (resolve before coding): ${JSON.stringify(billingContext)}\nTODAY'S DATE: ${new Date().toISOString().slice(0, 10)}\nCODING SETTING RULE: ${billingContext.billing_entity_type === "hospital_inpatient_facility" ? "inpatient facility (uncertain diagnoses may be coded per Section II.H/III.C)" : "professional/outpatient (never code probable/suspected/rule-out diagnoses; code signs/symptoms instead - Section IV.H)"}${explicitEmHint}${memoryPromptHint(ctxMemory.rows)}\n\n${dbPackage.formatted_prompt_block ? dbPackage.formatted_prompt_block + "\n\n" : ""}EXTRACTED CLINICAL DATA (JSON, de-identified):\n${JSON.stringify(extractedDeid, null, 2)}\n\nORIGINAL RECORD TEXT (de-identified, for evidence quotes):\n${aiText.slice(0, 200_000)}`,
         },
       ],
     });
@@ -530,11 +535,12 @@ export const runCodingPipeline = createServerFn({ method: "POST" })
     const facilityState =
       (extractedJson as { encounter?: { facility_state?: string | null } }).encounter
         ?.facility_state ?? null;
-    if (turso) {
+    {
       baseFinalReport = await runFinalClaimGate(turso, fullText, baseFinalReport, {
         dosList: dosTrue ? [dosTrue] : [],
         payer: resolvedPayer,
         state: facilityState,
+        ...(billingContext.claim_form ? { claimForm: billingContext.claim_form } : {}),
         extracted: extractedJson,
       });
       const gateScores = (
@@ -655,6 +661,11 @@ export const recodeFromChat = createServerFn({ method: "POST" })
       extracted,
     });
     const casePayer = payerResolution.payer_name;
+    const billingContext = resolveBillingContext({
+      sourceNote: fullRawText,
+      extracted,
+      payer: casePayer,
+    });
     const currentReport = repRes.data?.[0]?.report ?? null;
     const chatTranscript = (chatRes.data ?? [])
       .map((m) => `[${m.role.toUpperCase()}]: ${m.content}`)
@@ -680,6 +691,8 @@ export const recodeFromChat = createServerFn({ method: "POST" })
 
 CASE PAYER: ${casePayer ?? "unknown — payer not specified in case or record; do NOT assume General"}
 TODAY'S DATE: ${new Date().toISOString().slice(0, 10)}${explicitRecodeEmHint}
+BILLING CONTEXT (resolve before coding): ${JSON.stringify(billingContext)}
+MEDICARE BILLING PART: ${billingContext.medicare_billing_part ? `Part ${billingContext.medicare_billing_part}` : "not established"}
 
 CHAT TRANSCRIPT (coder ↔ assistant):
 ${chatTranscript ? privacy.scrub(chatTranscript) : "(no chat yet)"}
@@ -766,11 +779,12 @@ ${aiText.slice(0, 120_000)}`,
       (extracted as { encounter?: { facility_state?: string | null } } | null)?.encounter
         ?.facility_state ?? null;
     const turso = await getTurso().catch(() => null);
-    if (turso) {
+    {
       storedReport = await runFinalClaimGate(turso, fullText, storedReport, {
         dosList: dosTrue ? [dosTrue] : [],
         payer: casePayer,
         state: facilityState,
+        ...(billingContext.claim_form ? { claimForm: billingContext.claim_form } : {}),
         extracted,
       });
       const gateScores = (

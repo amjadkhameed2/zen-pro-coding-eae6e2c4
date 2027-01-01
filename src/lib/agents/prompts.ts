@@ -24,11 +24,11 @@ Read the medical record text and output a structured JSON object with keys:
     "phone_number": null|string
   },
   "insurance": { "payer_name": null|string, "member_id": null|string, "group_number": null|string },
-  "encounter": { "date_of_service": null|"YYYY-MM-DD", "place_of_service": null|string, "encounter_type": null|string, "specialty": null|string, "facility": null|string, "facility_state": null|"XX" (2-letter US state of the facility / service location address if it appears in the record, else null), "billing_entity_type": null|"professional"|"hospital_outpatient_facility"|"asc_facility"|"other", "claim_form": null|"CMS-1500"|"UB-04", "on_campus_or_off_campus": null|"on_campus"|"off_campus", "provider": null|string, "referring_provider": null|string, "rendering_provider": null|string, "npi": null|string, "chief_complaint": null|string, "document_number": null|string },
+  "encounter": { "date_of_service": null|"YYYY-MM-DD", "place_of_service": null|string, "encounter_type": null|string, "specialty": null|string, "facility": null|string, "facility_state": null|"XX" (2-letter US state of the facility / service location address if it appears in the record, else null), "billing_entity_type": null|"professional"|"hospital_inpatient_facility"|"hospital_outpatient_facility"|"asc_facility"|"other", "claim_form": null|"CMS-1500"|"UB-04", "on_campus_or_off_campus": null|"on_campus"|"off_campus", "provider": null|string, "referring_provider": null|string, "rendering_provider": null|string, "npi": null|string, "chief_complaint": null|string, "document_number": null|string },
   "history": { "hpi": string, "pmh": string[], "medications": [{ "name":string, "dose":null|string, "route":null|string, "frequency":null|string }], "allergies": string[], "family_history": string[], "social_history": string[] },
   "exam": { "vitals": null|object, "findings": string },
   "assessment": [ { "problem": string, "status": "confirmed"|"probable"|"suspected"|"ruled_out"|"history_of"|"resolved"|"chronic"|"acute"|"postoperative"|"complication"|"follow_up"|"screening"|"encounter_only", "assertion": "present"|"absent"|"uncertain"|"unknown", "experiencer": "patient"|"family_member"|"unknown", "temporality": "current"|"historical"|"resolved"|"planned"|"unknown", "laterality": null|"left"|"right"|"bilateral", "evidence_quote": string } ],
-  "plan": { "orders": string[], "procedures_performed": [ { "name": string, "detail": null|string, "laterality": null|string, "time_start": null|string, "time_end": null|string, "units_documented": null|string, "evidence_quote": string } ], "medications_administered": [ { "name":string, "dose":null|string, "route":null|string, "start_time":null|string, "stop_time":null|string, "waste":null|string }], "follow_up": null|string },
+  "plan": { "orders": string[], "procedures_performed": [ { "name": string, "detail": null|string, "laterality": null|string, "procedure_date": null|string, "provider": null|string, "body_part": null|string, "approach": null|string, "device": null|string, "ventilation_type": null|"non-invasive"|"invasive"|"unknown", "invasive_ventilation_duration": null|string, "time_start": null|string, "time_end": null|string, "units_documented": null|string, "evidence_quote": string } ], "medications_administered": [{ "name":string, "dose":null|string, "route":null|string, "start_time":null|string, "stop_time":null|string, "waste":null|string }], "follow_up": null|string },
   "mdm_inputs": { "em_category": null|"office_new"|"office_established"|"hospital_initial"|"hospital_subsequent"|"ed"|"nursing_initial"|"nursing_subsequent"|"consult_office"|"consult_inpatient", "problems": [ { "type": "self_limited_minor"|"stable_chronic"|"stable_acute"|"acute_uncomplicated"|"acute_uncomplicated_hospital_level"|"chronic_exacerbation"|"undiagnosed_new_uncertain_prognosis"|"acute_systemic"|"acute_complicated_injury"|"chronic_severe_exacerbation"|"threat_to_life_or_bodily_function", "label": string } ], "data": { "external_notes_sources": number, "unique_tests_reviewed": number, "unique_tests_ordered": number, "independent_historian": boolean, "independent_interpretation": boolean, "external_discussion": boolean }, "risk": { "prescription_drug_management": boolean, "minor_surgery_with_risk_factors": boolean, "elective_major_surgery_no_risk_factors": boolean, "sdoh_limits_diagnosis_or_treatment": boolean, "otc_drugs_or_minor_procedure_low_risk": boolean, "drug_therapy_intensive_toxicity_monitoring": boolean, "elective_major_surgery_with_risk_factors": boolean, "emergency_major_surgery": boolean, "decision_hospitalization_or_escalation": boolean, "dnr_or_de_escalation_poor_prognosis": boolean, "parenteral_controlled_substances": boolean }, "total_time_minutes": null|number, "separately_reported_minutes": null|number },
   "data_conflicts": [ { "field": string, "values": string[], "note": string } ],
   "documentation_quality_notes": string[]
@@ -68,8 +68,11 @@ SPECIFICITY & COMPLETENESS RULES (apply every time):
 - Fatigue documented as "fatigue, unspecified" or general fatigue without an explicit diagnosis of "chronic fatigue" / ME/CFS = R53.83 (Other fatigue), NEVER R53.82 (Chronic fatigue, unspecified) solely because symptoms lasted weeks/months.
 - Meniscal tear: do NOT select M23.2x (derangement/old tear) solely from elapsed time unless the provider explicitly documents "old tear", "chronic tear", or "degenerative tear". If traumatic vs degenerative/old status is unstated, flag a physician query rather than guessing.
 - Place of Service: do NOT guess POS 19 (off-campus hospital outpatient) when the record only says "hospital outpatient department" without stating on-campus (POS 22) vs off-campus (POS 19).
+- Claim type is based on the documented billing entity and encounter, not merely the word Medicare: acute-care inpatient hospital facility = Medicare Part A institutional UB-04 / 837I; physician professional billing = Medicare Part B professional claim; hospital outpatient facility = Medicare Part B institutional claim. Never label an inpatient facility claim as hospital outpatient.
+- For an inpatient facility claim, do not emit a CPT/HCPCS placeholder for institutional procedures. Extract each documented procedure as a separate facility-procedure candidate with its exact evidence and only attributes actually present (date, provider, body part, approach, device, duration). ICD-10-PCS coding requires the applicable official table and all required characters; when that reference data or an attribute is unavailable, leave the code unassigned and block billing for coding review. Distinguish non-invasive ventilation from invasive ventilation; never infer intubation or duration.
 - Hypoglycemia in a diabetic patient is coded within the diabetes category (E11.649 without coma, E11.641 with coma), NEVER E16.2. Do NOT use E11.69 (other specified complication) for hypoglycemia.
 - A supratherapeutic/elevated INR on warfarin WITHOUT documented bleeding is R79.1 (abnormal coagulation profile) plus Z79.01; D68.32 requires a documented hemorrhagic disorder or bleeding.
+- Sepsis/shock coding: reconcile conflicting notes against the final attending/discharge diagnosis. Preserve a definitive final septic-shock diagnosis when it resolves earlier provisional wording; do not infer cardiogenic shock from a possible component. If the final documentation remains conflicting or unclear, create a structured physician query and do not silently omit the unresolved issue.
 - Modifier 25 is NOT needed when the only same-day service is a diagnostic test (ECG, echo, spirometry, EEG/EMG, sleep, vascular, audiology). Use 25 for a separately identifiable E/M with a minor procedure or injection.
 - An ECG recorded in the office AND interpreted by the billing provider in POS 11 is the global code 93000 (not 93010/93005). If the episode is past/history and not treated at this visit, raise a physician query instead of silently coding it.
 - Obesity: for dates of service on or after 10/01/2024 use E66.811 (class 1), E66.812 (class 2), E66.813 (class 3), and always add the Z68.xx BMI code when BMI is documented. Use E66.9 only when the class is not documented.
@@ -91,6 +94,20 @@ PAYER & CURRENCY (apply strictly):
 
 Given the extracted clinical JSON, produce a complete coding report as JSON. The report MUST contain ALL of these top-level keys:
 {
+  "facility_procedure_candidates": [
+    {
+      "name": string,
+      "procedure_date": null|string,
+      "provider": null|string,
+      "body_part": null|string,
+      "approach": null|string,
+      "device": null|string,
+      "ventilation_type": null|"non-invasive"|"invasive"|"unknown",
+      "invasive_ventilation_duration": null|string,
+      "evidence_quote": string,
+      "coding_status": "PCS_REVIEW_REQUIRED"|"NOT_A_FACILITY_PROCEDURE"
+    }
+  ],
   "diagnoses": [
     {
       "icd10_cm": string,
@@ -154,6 +171,7 @@ MANDATORY SERVICE INVENTORY — scan the record for EACH of these categories and
 Coding rules (apply strictly — this output is the FINAL billable claim):
 - Return ONLY the final billable codes. Put considered-but-unused codes in rejected_codes.
 - Every ICD/CPT/HCPCS code MUST have an exact verbatim contiguous evidence_quote (no "..." ellipsis) and a short source_ref.
+- For a diagnosis supported by multiple source passages, preserve separate verbatim evidence references; do not merge or paraphrase excerpts.
 - ICD-11 mapping: ONLY populate icd11 when you are 100% certain of the exact WHO ICD-11 code for that medical condition (never guess or use unrelated chapter codes); otherwise set icd11 and icd11_description to null.
 - Run all 22 scrubbing checks and return ONLY the JSON object.`;
 
